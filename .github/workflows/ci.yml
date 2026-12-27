@@ -33,6 +33,9 @@ jobs:
           distribution: temurin
           java-version: "17"
       - uses: gradle/actions/setup-gradle@v4
+        with:
+          # Pull requests save it too (in their own scope): Maven Central rate-limits runners that download everything.
+          cache-read-only: false
       - uses: android-actions/setup-android@v3
         with:
           # The default list includes the obsolete "tools" package, which sdkmanager no longer serves.
@@ -46,9 +49,16 @@ jobs:
             ~/.cargo/git
             target
           key: cargo-android-${{ runner.os }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml') }}
-      - name: Build simulator and DJI 4 variants
+      # Robolectric downloads its Android image itself, outside Gradle's cache; Maven Central rate-limits runners.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ hashFiles('apps/android/gradle/libs.versions.toml') }}
+      - name: Unit tests, lint, simulator and DJI 4 variants (unsigned release)
         working-directory: apps/android
-        run: ./gradlew --no-daemon :app:assembleSimDebug :app:assembleDji4Debug
+        run: >-
+          ./gradlew --no-daemon :app:testSimDebugUnitTest :app:lintSimDebug :app:lintDji4Debug
+          :app:assembleSimDebug :app:assembleDji4Debug :app:assembleDji4Release
       - name: Simulator APK must not contain the DJI SDK
         run: |
           set -euo pipefail
@@ -74,4 +84,4 @@ jobs:
       # After the default checks: this rebuilds the native bridge with the publisher.
       - name: Build the publishing test variants (no key, no hub settings; D-4, D-18)
         working-directory: apps/android
-        run: ./gradlew --no-daemon -Pr3aktPublish=true :app:assembleSimNetDebug :app:assembleDji4NetDebug
+        run: ./gradlew --no-daemon -Pr3aktPublish=true :app:assembleSimNetDebug :app:assembleDji4NetDebug :app:assembleDji4NetRelease

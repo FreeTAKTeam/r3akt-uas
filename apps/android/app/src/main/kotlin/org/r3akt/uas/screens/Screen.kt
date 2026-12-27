@@ -83,14 +83,3 @@ class PageFrame(activity: Activity, title: String, close: () -> Unit) {
         fun dp(activity: Activity, v: Int) = (v * activity.resources.displayMetrics.density).toInt()
     }
 }
-
-/** Placeholder until the page is built; says so instead of pretending. */
-internal fun notBuilt(activity: Activity, title: String, close: () -> Unit): View =
-    PageFrame(activity, title, close).apply {
-        body.addView(TextView(activity).apply {
-            text = "Not built yet."
-            typeface = mono
-            setTextColor(Hud.AMBER)
-            gravity = Gravity.CENTER
-        })
-    }.root

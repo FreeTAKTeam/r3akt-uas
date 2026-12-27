@@ -78,7 +78,7 @@ fn request() -> Answer {
     // Random, so that nobody but the hub can answer with an address of their own.
     let mut nonce = [0u8; 16];
     OsRng.fill_bytes(&mut nonce);
-    let id = format!("{COMMAND_ID_PREFIX}{}", crate::received::hex(&nonce));
+    let id = format!("{COMMAND_ID_PREFIX}{}", crate::hex(&nonce));
     let fields = crate::markers::encode(command(&id, &source, &object_id, &team), None, None)?;
 
     let waiter = Waiter::new(id);
