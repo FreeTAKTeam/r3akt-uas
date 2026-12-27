@@ -46,6 +46,11 @@ jobs:
             ~/.cargo/git
             target
           key: cargo-android-${{ runner.os }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml') }}
+      # Robolectric downloads its Android image itself, outside Gradle's cache; Maven Central rate-limits runners.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ hashFiles('apps/android/gradle/libs.versions.toml') }}
       - name: Unit tests, lint, simulator and DJI 4 variants (unsigned release)
         working-directory: apps/android
         run: >-
