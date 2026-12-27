@@ -9,6 +9,9 @@ val repoRoot = rootDir.resolve("../..")
 val generated = layout.buildDirectory.dir("generated/rust").get().asFile
 // -Pr3aktPublish=true builds the RCH publisher in (simNet test build only, D-4).
 val publish = providers.gradleProperty("r3aktPublish").map(String::toBoolean).getOrElse(false)
+// Only DJI variants requested: skip x86_64, which they do not package. Anything else (IDE, sim, mixed) gets both ABIs.
+val requested = gradle.startParameter.taskNames
+val abis = if (requested.isNotEmpty() && requested.all { it.contains("dji4", ignoreCase = true) }) "arm64-v8a" else "arm64-v8a x86_64"
 
 val cargoBuild by tasks.registering(Exec::class) {
     description = "Builds the Rust integration and generates Kotlin bindings."
@@ -19,9 +22,10 @@ val cargoBuild by tasks.registering(Exec::class) {
         repoRoot.resolve("rust-toolchain.toml"), repoRoot.resolve("scripts/build-android-native.sh"),
     )
     inputs.property("r3aktPublish", publish)
+    inputs.property("abis", abis)
     outputs.dir(generated)
     commandLine(
-        repoRoot.resolve("scripts/build-android-native.sh").path, generated.path, if (publish) "publish" else "",
+        repoRoot.resolve("scripts/build-android-native.sh").path, generated.path, if (publish) "publish" else "", abis,
     )
 }
 

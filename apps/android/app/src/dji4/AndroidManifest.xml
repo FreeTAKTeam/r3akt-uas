@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
     <!-- DJI SDK registration needs the network; it runs only when a djiApiKey is built in. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- DJI SDK 4 touches Bluetooth while opening the controller's USB link; up to Android 11 that
@@ -7,12 +8,24 @@
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
 
+    <!-- DJI's logs and caches; from Android 11 on these no longer give access to shared storage paths. -->
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
+    <!-- Merged from DJI SDK 4.18, unused: it opens no overlay windows and lists no tasks, and calls
+         killBackgroundProcesses only where the process is being killed anyway. -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" tools:node="remove" />
+    <uses-permission android:name="android.permission.GET_TASKS" tools:node="remove" />
+    <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" tools:node="remove" />
+
     <application>
         <!-- Supplied from the djiApiKey Gradle property; empty by default. -->
         <meta-data android:name="com.dji.sdk.API_KEY" android:value="${djiApiKey}" />
 
         <uses-library android:name="com.android.future.usb.accessory" android:required="false" />
         <uses-library android:name="org.apache.http.legacy" android:required="false" />
+
+        <!-- Exported by DJI for its GO apps: any app's broadcast would shut down the SDK's aircraft link. -->
+        <receiver android:name="dji.logic.receiver.DJIPilotStartupReceiver" tools:node="remove" />
 
         <!-- Hands the remote controller's USB accessory connection to the DJI SDK. -->
         <activity
