@@ -19,11 +19,13 @@ import org.r3akt.uas.bridge.publishStatus
 import org.r3akt.uas.bridge.publishStop
 import org.r3akt.uas.bridge.receivedMarkers
 import org.r3akt.uas.bridge.receivedReport
+import org.r3akt.uas.bridge.videoPublishUrl
 import org.r3akt.uas.hud.FlightAction
 import org.r3akt.uas.hud.HudState
 import org.r3akt.uas.hud.HudView
 import java.io.File
 import java.util.concurrent.Executors
+import kotlin.concurrent.thread
 
 /**
  * Test builds only (D-4, D-18): [inner] published to the RCH hub named by the Gradle properties
@@ -149,8 +151,31 @@ class PublishingSource(
         worker.execute { publishStop() }
     }
 
+    @Volatile private var askingForStream = false
+
+    // The hub gives this app an address of its own, unless one is set on SETTINGS → VIDEO SERVER.
+    private fun startHubStream(onResult: (String?) -> Unit) {
+        if (!publishing) return onResult("Start publishing first: MESH → START PUBLISH")
+        askingForStream = true
+        val done = { error: String? -> askingForStream = false; onResult(error) }
+        // Its own thread: the wait for the hub must not hold up markers or a stop on [worker].
+        thread(name = "hub-stream") {
+            runCatching { videoPublishUrl() }.fold({ tryStream(it, STREAM_TRIES, done) }, { done("Hub: ${it.message ?: it}") })
+        }
+    }
+
+    // The hub opens the address at the video server within 3 s of its answer, so an early refusal is tried again.
+    private fun tryStream(url: String, tries: Int, done: (String?) -> Unit) {
+        if (!publishing) return done("Publishing stopped")
+        inner.startStream(url) { error ->
+            if (error == null || tries <= 1) done(error)
+            else thread(name = "hub-stream") { Thread.sleep(STREAM_RETRY_MS); tryStream(url, tries - 1, done) }
+        }
+    }
+
     override fun perform(action: FlightAction, onResult: (String?) -> Unit) =
-        if (action != FlightAction.ANNOUNCE) inner.perform(action, onResult)
+        if (action == FlightAction.STREAM_START && app?.let(Prefs::streamUrl) == null) startHubStream(onResult)
+        else if (action != FlightAction.ANNOUNCE) inner.perform(action, onResult)
         else if (!publishing) onResult("Start publishing first: MESH → START PUBLISH")
         else { publishAnnounce(); onResult(null) }
 
@@ -173,7 +198,7 @@ class PublishingSource(
         return state.copy(
             status = "${state.status} · ${status.state.name} ${status.fixesSent}",
             mesh = status.hubConnected,
-            actions = state.actions + FlightAction.ANNOUNCE,
+            actions = state.actions + FlightAction.ANNOUNCE - setOfNotNull(FlightAction.STREAM_START.takeIf { askingForStream }),
         )
     }
 
@@ -236,6 +261,11 @@ class PublishingSource(
             saved.destination ?: BuildConfig.HUB_DESTINATION.ifEmpty { null },
             saved.teamUid ?: BuildConfig.TEAM_UID.ifEmpty { null },
         )
+    }
+
+    private companion object {
+        const val STREAM_TRIES = 3
+        const val STREAM_RETRY_MS = 2000L
     }
 
     override fun configItems() = inner.configItems() + hub().let { h ->

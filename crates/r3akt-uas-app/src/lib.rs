@@ -22,6 +22,8 @@ pub mod publish;
 pub mod received;
 pub mod sim;
 pub mod telemetry;
+#[cfg(feature = "publish")]
+pub mod video;
 
 pub use dji::{AircraftPose, DjiFlightState, dji_sample, normalize_dji};
 pub use telemetry::{AltitudeReference, DecodedTelemetry, TelemetrySample, UasError};

@@ -33,7 +33,10 @@ object Dji4Source : AircraftSource {
         Dji4Sdk.start(context)
     }
 
-    private fun streamUrl() = appContext?.let(Prefs::streamUrl)
+    override fun startStream(url: String, onResult: (String?) -> Unit) {
+        val q = appContext?.let(Prefs::streamQuality) ?: StreamQuality.LOW
+        Dji4Sdk.startStream(url, q.width, q.height, q.kbps, onResult)
+    }
 
     override fun describe() = Dji4Sdk.describe()
 
@@ -61,10 +64,7 @@ object Dji4Source : AircraftSource {
     }
 
     override fun perform(action: FlightAction, onResult: (String?) -> Unit) = when (action) {
-        FlightAction.STREAM_START -> streamUrl()?.let { url ->
-            val q = appContext?.let(Prefs::streamQuality) ?: StreamQuality.LOW
-            Dji4Sdk.startStream(url, q.width, q.height, q.kbps, onResult)
-        }
+        FlightAction.STREAM_START -> appContext?.let(Prefs::streamUrl)?.let { startStream(it, onResult) }
             ?: onResult("No video server set: SETTINGS → VIDEO SERVER")
         FlightAction.STREAM_STOP -> Dji4Sdk.stopStream(onResult)
         FlightAction.ANNOUNCE -> onResult("Announcing needs a publish build")
@@ -145,7 +145,7 @@ object Dji4Source : AircraftSource {
                     null -> {}
                 }
                 if (connected && d.recording == true) add(FlightAction.RECORD_STOP)
-                if (connected && !d.streaming && streamUrl() != null) add(FlightAction.STREAM_START)
+                if (connected && !d.streaming) add(FlightAction.STREAM_START)
                 if (d.streaming) add(FlightAction.STREAM_STOP)
                 if (connected && d.hasGimbal && d.gimbalPitchDeg != null) { add(FlightAction.GIMBAL_DOWN); add(FlightAction.GIMBAL_LEVEL) }
             },

@@ -91,7 +91,7 @@ class SettingsScreen(private val activity: Activity, close: () -> Unit) : Screen
                 })
                 addView(qualityNote)
                 addView(text(
-                    "MediaMTX RTMP publish URL (packaging/mediamtx). LOW, MEDIUM and HIGH re-encode on the phone " +
+                    "Only to use another server than the hub's: its RTMP publish URL (packaging/mediamtx). LOW, MEDIUM and HIGH re-encode on the phone " +
                         "at that size and bitrate; ORIGINAL forwards the aircraft's own H.264 at its own rate. " +
                         "Viewers get WebRTC, HLS or RTSP from MediaMTX. Kept in this app's private " +
                         "storage, shown and logged without credentials. Streaming starts only from MENU → STREAM.",
@@ -225,11 +225,13 @@ class SettingsScreen(private val activity: Activity, close: () -> Unit) : Screen
     }
 
     private fun showStream() {
+        val fromHub = Variant.source.markerOps() != null // Publish builds only.
         val url = Prefs.streamUrl(activity)
-        streamNow.text = url?.let(Prefs::redact) ?: "Not set: streaming is unavailable"
+        streamNow.text = url?.let(Prefs::redact)
+            ?: if (fromHub) "Automatic: the hub gives the address when you tap STREAM" else "Not set: streaming is unavailable"
         streamNow.typeface = frame.mono
         streamNow.textSize = 13f
-        streamNow.setTextColor(if (url == null) Hud.AMBER else Hud.WHITE)
+        streamNow.setTextColor(if (url == null && !fromHub) Hud.AMBER else Hud.WHITE)
         streamNow.setPadding(0, 0, 0, PageFrame.dp(activity, 6))
     }
 
