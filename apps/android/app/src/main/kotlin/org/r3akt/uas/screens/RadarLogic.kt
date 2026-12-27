@@ -79,9 +79,9 @@ object RadarLogic {
         }
     }
 
-    /** "125 m", "1 km", "1.25 km". */
+    /** "125 m", "1 km", "1.25 km"; 999.5 m already rounds to "1 km". */
     fun distance(m: Double): String =
-        if (m < 1000) "%.0f m".format(Locale.ROOT, m)
+        if (m < 999.5) "%.0f m".format(Locale.ROOT, m)
         else "%.2f".format(Locale.ROOT, m / 1000).trimEnd('0').trimEnd('.') + " km"
 
     /** Three-digit true bearing, "045°"; 359.6 rounds to "000°". */

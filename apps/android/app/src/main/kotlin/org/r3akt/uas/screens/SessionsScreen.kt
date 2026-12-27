@@ -8,15 +8,29 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import org.r3akt.uas.Contact
 import org.r3akt.uas.MediaItem
 import org.r3akt.uas.SessionLog
 import org.r3akt.uas.SessionRecord
 import org.r3akt.uas.Variant
 import org.r3akt.uas.hud.Hud
+import org.r3akt.uas.hud.HudState
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+/**
+ * Why aircraft media must not be used now, or null: download mode takes the camera and the live view.
+ * Without an aircraft (no video) it stays allowed, and the source itself says there is no camera.
+ */
+internal fun mediaBlocked(state: HudState): String? = when {
+    state.airborne == true -> "the aircraft is airborne"
+    state.recording == true -> "the camera is recording"
+    state.streaming -> "the live stream is running"
+    state.airborne == null && state.video -> "the aircraft does not report whether it is airborne"
+    else -> null
+}
 
 /**
  * Past cockpit sessions from the local session record (UAS-VID-008), newest first; a tap opens
@@ -37,9 +51,34 @@ class SessionsScreen(private val activity: Activity, close: () -> Unit) : Screen
     /** Where downloads go: app-specific external storage, readable over USB, removed with the app. */
     private val mediaDir = File(activity.getExternalFilesDir(null) ?: activity.filesDir, "aircraft-media")
 
+    private val mediaNote = text("", Hud.AMBER).apply { visibility = View.GONE }
+    private val mediaFiles = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+    private val listButton = Button(activity).apply {
+        text = "LIST AIRCRAFT MEDIA"
+        setOnClickListener { listMedia() }
+    }
+    private var blocked: String? = null
+    private var closed = false
+
     init { showList() }
 
-    override fun close() { media?.close() }
+    override fun update(state: HudState, contacts: List<Contact>?) {
+        val why = mediaBlocked(state)
+        if (why == blocked) return
+        if (blocked == null) {
+            media?.close()
+            mediaFiles.removeAllViews()
+        }
+        blocked = why
+        listButton.isEnabled = why == null
+        mediaNote.text = "Aircraft media is not available: $why."
+        mediaNote.visibility = if (why == null) View.GONE else View.VISIBLE
+    }
+
+    override fun close() {
+        closed = true
+        media?.close()
+    }
 
     private fun showList() {
         content.removeAllViews()
@@ -77,19 +116,19 @@ class SessionsScreen(private val activity: Activity, close: () -> Unit) : Screen
         }
         content.addView(text("Photos and video stay on the aircraft's card until you download them here, " +
             "on the ground with nothing recording or streaming. Saved to $mediaDir", Hud.DIM))
-        val box = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        content.addView(Button(activity).apply {
-            text = "LIST AIRCRAFT MEDIA"
-            setOnClickListener { listMedia(box) }
-        })
-        content.addView(box)
+        content.addView(mediaNote)
+        content.addView(listButton)
+        content.addView(mediaFiles)
     }
 
-    private fun listMedia(box: LinearLayout) {
+    private fun listMedia() {
+        val box = mediaFiles
         box.removeAllViews()
         box.addView(text("Reading the aircraft's card…", Hud.DIM))
         media?.list { files, error -> activity.runOnUiThread {
             box.removeAllViews()
+            // A listing still entering download mode when it was closed ends here, in download mode: leave it again.
+            if (closed || blocked != null) return@runOnUiThread media.close()
             when {
                 files == null -> box.addView(text("Not listed: ${error ?: "no reason reported"}", Hud.AMBER))
                 files.isEmpty() -> box.addView(text("The card holds no files.", Hud.WHITE))
@@ -126,7 +165,7 @@ class SessionsScreen(private val activity: Activity, close: () -> Unit) : Screen
 
     private fun mediaSummary(m: MediaItem): String {
         val kind = when (m.video) { true -> "video"; false -> "photo"; null -> "type unknown" }
-        val size = m.sizeBytes?.let { "%.1f MB".format(it / 1_000_000.0) } ?: "size unknown"
+        val size = m.sizeBytes?.let { "%.1f MB".format(Locale.ROOT, it / 1_000_000.0) } ?: "size unknown"
         val length = m.durationS?.let { " · ${duration((it * 1000).toLong())}" }.orEmpty()
         return "${m.name} · $kind · $size$length\n${m.created ?: "date not reported"}"
     }
@@ -138,7 +177,7 @@ class SessionsScreen(private val activity: Activity, close: () -> Unit) : Screen
             r.endMs != null -> duration(r.endMs - r.startMs)
             else -> "≥ ${duration(r.lastMs - r.startMs)} (no end record)"
         }
-        val alt = r.maxTakeoffAltM?.let { "%.0f m".format(it) } ?: "unknown"
+        val alt = r.maxTakeoffAltM?.let { "%.0f m".format(Locale.ROOT, it) } ?: "unknown"
         return "${time(r.startMs)} · $duration\n${r.variant}$sim\n" +
             "flights ${r.flights} · max alt above take-off $alt · actions ${r.actions}, rejected ${r.rejections}" +
             if (r.truncated) "\nrecord full: later events not recorded" else ""
@@ -188,6 +227,6 @@ class SessionsScreen(private val activity: Activity, close: () -> Unit) : Screen
 
     private fun duration(ms: Long): String {
         val s = (ms / 1000).coerceAtLeast(0)
-        return if (s >= 3600) "%dh%02dm%02ds".format(s / 3600, s / 60 % 60, s % 60) else "%dm%02ds".format(s / 60, s % 60)
+        return if (s >= 3600) "%dh%02dm%02ds".format(Locale.ROOT, s / 3600, s / 60 % 60, s % 60) else "%dm%02ds".format(Locale.ROOT, s / 60, s % 60)
     }
 }
