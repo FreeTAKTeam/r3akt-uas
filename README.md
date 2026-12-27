@@ -2,7 +2,7 @@
 
 An independent Android DJI flying application for the R3AKT ecosystem: existing Reticulum/LXMF libraries, RCH telemetry and mission services, REM-compatible markers, aircraft-centred radar, and separate MediaMTX video.
 
-**Status: alpha (0.1.0-alpha.1).** The app has flown: take-off, landing and return home from the app on a Mavic Air 2 with a Pixel 7, with markers published to an RCH hub. Most other features are implemented but unproven, and no product milestone (2–6) has owner acceptance. Read the [tester notes and known limitations](docs/release/0.1.0-alpha.1.md) before flying; [acceptance.md](docs/specification/acceptance.md) records what is proven and what is not.
+**Status: alpha (0.2.0).** The app has flown: take-off, landing and return home from the app on a Mavic Air 2 with a Pixel 7, with markers published to an RCH hub. Most other features are implemented but unproven, and no product milestone (2–6) has owner acceptance. Read the [0.1.0-alpha.1 tester notes and known limitations](docs/release/0.1.0-alpha.1.md) before flying; [acceptance.md](docs/specification/acceptance.md) records what is proven and what is not.
 
 What is here:
 
