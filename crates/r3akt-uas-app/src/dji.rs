@@ -47,12 +47,22 @@ pub struct AircraftPose {
     pub vertical_speed_mps: f64,
 }
 
+/// Degrees normalized to `[0, 360)`. `rem_euclid` alone gives 360 for a tiny negative angle and
+/// keeps the sign of -0; NaN stays NaN.
+pub(crate) fn degrees_360(degrees: f64) -> f64 {
+    let degrees = degrees.rem_euclid(360.0);
+    if degrees >= 360.0 { 0.0 } else { degrees.abs() }
+}
+
 /// Normalizes one DJI flight-controller update for the cockpit.
 #[uniffi::export]
 #[must_use]
 pub fn normalize_dji(raw: &DjiFlightState) -> AircraftPose {
     let (lat, lon) = (raw.latitude_deg, raw.longitude_deg);
-    let speed = raw.velocity_north_mps.hypot(raw.velocity_east_mps);
+    // NaN is how an unusable velocity stays unknown: the record's speeds are not optional.
+    let known = |v: f64| if v.is_finite() { v } else { f64::NAN };
+    let (north, east) = (known(raw.velocity_north_mps), known(raw.velocity_east_mps));
+    let speed = north.hypot(east);
     let fix = lat.is_finite()
         && lon.is_finite()
         && lat.abs() <= 90.0
@@ -63,18 +73,11 @@ pub fn normalize_dji(raw: &DjiFlightState) -> AircraftPose {
         longitude_deg: fix.then_some(lon),
         altitude_m: raw.altitude_m.is_finite().then_some(raw.altitude_m),
         altitude_reference: AltitudeReference::TakeoffRelative,
-        heading_deg: raw
-            .yaw_deg
-            .is_finite()
-            .then(|| raw.yaw_deg.rem_euclid(360.0)),
+        heading_deg: raw.yaw_deg.is_finite().then(|| degrees_360(raw.yaw_deg)),
         ground_speed_mps: speed,
-        course_deg: (speed >= MIN_MOVING_SPEED_MPS).then(|| {
-            raw.velocity_east_mps
-                .atan2(raw.velocity_north_mps)
-                .to_degrees()
-                .rem_euclid(360.0)
-        }),
-        vertical_speed_mps: -raw.velocity_down_mps,
+        course_deg: (speed >= MIN_MOVING_SPEED_MPS)
+            .then(|| degrees_360(east.atan2(north).to_degrees())),
+        vertical_speed_mps: -known(raw.velocity_down_mps),
     }
 }
 
@@ -138,7 +141,7 @@ pub fn dji_camera_pose(
     gimbal_yaw_relative_deg: Option<f64>,
     gimbal_pitch_deg: Option<f64>,
 ) -> Option<CameraPose> {
-    let azimuth = (heading_deg? + gimbal_yaw_relative_deg?).rem_euclid(360.0);
+    let azimuth = degrees_360(heading_deg? + gimbal_yaw_relative_deg?);
     let elevation = gimbal_pitch_deg?;
     if !azimuth.is_finite() || !elevation.is_finite() {
         return None;
@@ -203,6 +206,36 @@ mod tests {
             assert_eq!(pose.heading_deg, None);
             assert_eq!(pose.altitude_m, None);
         }
+    }
+
+    #[test]
+    fn non_finite_velocity_gives_no_speed_or_course() {
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            for (north, east) in [(bad, bad), (bad, 4.0), (3.0, bad)] {
+                let pose = normalize_dji(&DjiFlightState {
+                    velocity_north_mps: north,
+                    velocity_east_mps: east,
+                    velocity_down_mps: bad,
+                    ..raw()
+                });
+                assert_eq!(pose.course_deg, None);
+                assert!(pose.ground_speed_mps.is_nan() && pose.vertical_speed_mps.is_nan());
+            }
+        }
+    }
+
+    #[test]
+    fn headings_stay_below_360() {
+        for (degrees, want) in [(-1e-16, 0.0), (360.0, 0.0), (-90.0, 270.0), (725.0, 5.0)] {
+            assert!((degrees_360(degrees) - want).abs() < 1e-9, "{degrees}");
+        }
+        assert!(degrees_360(-0.0).is_sign_positive());
+        assert!(degrees_360(f64::NAN).is_nan());
+        let pose = normalize_dji(&DjiFlightState {
+            yaw_deg: -1e-16,
+            ..raw()
+        });
+        assert_eq!(pose.heading_deg, Some(0.0));
     }
 
     #[test]

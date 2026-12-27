@@ -4,8 +4,9 @@
 //! refuses a client that an operator revoked. The address holds a key, so it goes to the caller
 //! only: never into the status, the log or storage.
 
+use std::collections::HashMap;
 use std::sync::Mutex;
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
 use r3akt_profile_rch::{
@@ -19,13 +20,36 @@ use crate::publish::{PublishError, publish_status, submit_fields};
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
 
 type Answer = Result<String, String>;
-/// The request that waits for the hub, by command ID.
-static WAITING: Mutex<Option<(String, Sender<Answer>)>> = Mutex::new(None);
+/// Every command ID of a video request starts here.
+pub(crate) const COMMAND_ID_PREFIX: &str = "uas-video-publish-";
+/// The requests that wait for the hub, by command ID.
+static WAITING: Mutex<Option<HashMap<String, Sender<Answer>>>> = Mutex::new(None);
 
-fn waiting() -> std::sync::MutexGuard<'static, Option<(String, Sender<Answer>)>> {
-    WAITING
+fn waiting<T>(f: impl FnOnce(&mut HashMap<String, Sender<Answer>>) -> T) -> T {
+    f(WAITING
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get_or_insert_default())
+}
+
+/// One waiting request; dropping it removes that request only.
+struct Waiter {
+    id: String,
+    answer: Receiver<Answer>,
+}
+
+impl Waiter {
+    fn new(id: String) -> Self {
+        let (tx, answer) = channel();
+        waiting(|all| all.insert(id.clone(), tx));
+        Self { id, answer }
+    }
+}
+
+impl Drop for Waiter {
+    fn drop(&mut self) {
+        waiting(|all| all.remove(&self.id));
+    }
 }
 
 /// Asks the hub where this app may stream the aircraft's video, and waits for the answer (up to
@@ -54,21 +78,15 @@ fn request() -> Answer {
     // Random, so that nobody but the hub can answer with an address of their own.
     let mut nonce = [0u8; 16];
     OsRng.fill_bytes(&mut nonce);
-    let id = format!(
-        "{}video-publish-{}",
-        crate::markers::COMMAND_ID_PREFIX,
-        crate::received::hex(&nonce)
-    );
+    let id = format!("{COMMAND_ID_PREFIX}{}", crate::received::hex(&nonce));
     let fields = crate::markers::encode(command(&id, &source, &object_id, &team), None, None)?;
 
-    let (tx, rx) = channel();
-    *waiting() = Some((id, tx));
-    let answer = submit_fields(fields).and_then(|()| {
-        rx.recv_timeout(ANSWER_TIMEOUT)
-            .map_err(|_| "the hub did not answer".to_owned())?
-    });
-    *waiting() = None;
-    answer
+    let waiter = Waiter::new(id);
+    submit_fields(fields)?;
+    waiter
+        .answer
+        .recv_timeout(ANSWER_TIMEOUT)
+        .map_err(|_| "the hub did not answer".to_owned())?
 }
 
 fn command(id: &str, source: &str, object_id: &str, team: &str) -> MissionCommandEnvelope {
@@ -87,15 +105,15 @@ fn command(id: &str, source: &str, object_id: &str, team: &str) -> MissionComman
     }
 }
 
-/// Hands the hub's answer to the request that waits for it; other results are ignored.
+/// Hands the hub's answers to the requests that wait for them; other results are ignored.
 pub(crate) fn on_results(results: &serde_json::Value) {
-    let mut waiting = waiting();
-    let answer = waiting.as_ref().and_then(|(id, _)| answer_to(results, id));
-    if let Some(answer) = answer
-        && let Some((_, tx)) = waiting.take()
-    {
-        let _ = tx.send(answer); // The request may have timed out just now.
-    }
+    waiting(|all| {
+        for (id, tx) in all {
+            if let Some(answer) = answer_to(results, id) {
+                let _ = tx.send(answer); // The request may have timed out just now.
+            }
+        }
+    });
 }
 
 /// The final answer to command `id` in a `FIELD_RESULTS` value (one envelope or a list).
@@ -105,8 +123,9 @@ fn answer_to(results: &serde_json::Value, id: &str) -> Option<Answer> {
         .as_array()
         .map_or(one, Vec::as_slice)
         .iter()
+        .filter(|r| r["command_id"] == id)
         .filter_map(|r| serde_json::from_value::<CommandResultEnvelope>(r.clone()).ok())
-        .find(|r| r.command_id == id && r.status != CommandResultStatus::Accepted)?;
+        .find(|r| r.status != CommandResultStatus::Accepted)?;
     if result.status == CommandResultStatus::Rejected {
         let why = result.reason.or(result.reason_code);
         return Some(Err(why.unwrap_or_else(|| "refused".to_owned())));
@@ -140,6 +159,22 @@ mod tests {
         );
         let none = json!({"command_id": "uas-1", "status": "result", "result": {"url": null}});
         assert!(answer_to(&none, "uas-1").is_some_and(|a| a.is_err()));
+    }
+
+    #[test]
+    fn two_requests_each_get_their_own_answer() {
+        let (a, b) = (Waiter::new("uas-a".into()), Waiter::new("uas-b".into()));
+        let result = |id: &str, url: &str| json!({"command_id": id, "status": "result", "result": {"url": url}});
+        on_results(&result("uas-a", "rtmp://a"));
+        assert_eq!(a.answer.try_recv(), Ok(Ok("rtmp://a".to_owned())));
+        assert!(b.answer.try_recv().is_err());
+        drop(a); // the first request ending leaves the second one waiting
+        on_results(&json!([result("uas-b", "rtmp://b")]));
+        assert_eq!(b.answer.try_recv(), Ok(Ok("rtmp://b".to_owned())));
+        drop(b);
+        assert!(waiting(
+            |all| !all.contains_key("uas-a") && !all.contains_key("uas-b")
+        ));
     }
 
     #[test]
