@@ -13,18 +13,10 @@
 //!   operator marker at the aircraft position at those seconds (operator markers).
 //!   Prints the publisher status as one JSON line per second.
 
-use std::fmt::Write as _;
 use std::process::ExitCode;
 
-use r3akt_uas_app::{sim, telemetry};
+use r3akt_uas_app::{hex, sim, telemetry};
 use serde_json::{Value, json};
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().fold(String::new(), |mut out, b| {
-        let _ = write!(out, "{b:02x}");
-        out
-    })
-}
 
 fn line(seq: u32) -> Result<String, String> {
     let s = sim::sample(seq);

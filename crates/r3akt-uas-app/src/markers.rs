@@ -103,8 +103,8 @@ fn record_of(
     };
     Ok(MarkerRecord::create_with_id(
         draft,
-        hex(&id),
-        hex(&id),
+        crate::hex(&id),
+        crate::hex(&id),
         now_ms,
     ))
 }
@@ -614,14 +614,6 @@ pub(crate) fn load(dir: &Path, object_id: &str) -> Result<Option<MarkerRecord>, 
 
 pub(crate) fn list(dir: &Path) -> Result<Vec<MarkerRecord>, String> {
     with_store(dir, r3akt_map_core::sqlite::load_all)
-}
-
-fn hex(bytes: &[u8]) -> String {
-    use std::fmt::Write;
-    bytes.iter().fold(String::new(), |mut out, b| {
-        let _ = write!(out, "{b:02x}");
-        out
-    })
 }
 
 #[cfg(test)]

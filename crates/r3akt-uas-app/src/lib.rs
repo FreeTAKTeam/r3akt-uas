@@ -27,3 +27,22 @@ pub mod video;
 
 pub use dji::{AircraftPose, DjiFlightState, dji_sample, normalize_dji};
 pub use telemetry::{AltitudeReference, DecodedTelemetry, TelemetrySample, UasError};
+
+/// All of `bytes` in lower-case hex.
+#[must_use]
+pub fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    bytes.iter().fold(String::new(), |mut out, b| {
+        let _ = write!(out, "{b:02x}");
+        out
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn hex_keeps_every_byte() {
+        assert_eq!(super::hex(&[0x0a; 32]), "0a".repeat(32));
+        assert_eq!(super::hex(&[]), "");
+    }
+}

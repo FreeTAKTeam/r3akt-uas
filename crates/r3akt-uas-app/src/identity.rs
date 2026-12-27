@@ -76,7 +76,7 @@ impl AppIdentity {
     fn create(store: &FileKeyManager) -> Result<Self, StoreError> {
         let mut bytes = [0u8; 16];
         OsRng.fill_bytes(&mut bytes);
-        let object_id = to_hex(&bytes);
+        let object_id = crate::hex(&bytes);
         let identity = PrivateIdentity::new_from_rand(OsRng);
         // Object id first: the identity's presence marks a complete store.
         store
@@ -122,14 +122,6 @@ impl AppIdentity {
     }
 }
 
-fn to_hex(bytes: &[u8]) -> String {
-    use std::fmt::Write;
-    bytes.iter().fold(String::new(), |mut out, b| {
-        let _ = write!(out, "{b:02x}");
-        out
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -165,7 +157,7 @@ mod tests {
         let dir = temp_dir();
         let id = AppIdentity::load_or_create(&dir).unwrap();
         let key = id.private_identity().to_private_key_bytes();
-        let hex = to_hex(&key);
+        let hex = crate::hex(&key);
         let debug = format!("{id:?}");
         assert!(!debug.contains(&hex) && !debug.contains(&format!("{key:?}")));
 
