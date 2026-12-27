@@ -1,13 +1,25 @@
 # Android packaging
 
-Release signing (milestone 6, UAS-PRD-011) reads the keystore from the environment, never from the repository:
+Release signing reads Gradle properties outside the repository (`~/.gradle/gradle.properties`), never from it; without them the release APK is unsigned:
 
-| Variable | Meaning |
+| Property | Meaning |
 |---|---|
-| `R3AKT_UAS_KEYSTORE` | path to the release keystore |
-| `R3AKT_UAS_KEYSTORE_PASSWORD`, `R3AKT_UAS_KEY_ALIAS`, `R3AKT_UAS_KEY_PASSWORD` | keystore secrets |
+| `r3aktReleaseStoreFile` | path to the release keystore |
+| `r3aktReleaseStorePassword`, `r3aktReleaseKeyAlias`, `r3aktReleaseKeyPassword` | keystore secrets |
 
-The scaffold produces debug APKs only. `r3akt-uas.example.properties` shows the planned runtime settings; it contains no credentials.
+`r3akt-uas.example.properties` shows the planned runtime settings; it contains no credentials.
+
+## Native libraries
+
+`sim` and `simNet` carry arm64-v8a and x86_64 (emulator); `dji4` and `dji4Net` carry arm64-v8a only, because DJI SDK 4.18 has no x86_64 libraries. A Gradle call that requests only DJI variants also skips building the x86_64 Rust library.
+
+## Minified release (`-Pr3aktMinify=true`)
+
+Off by default. It shrinks the release DEX with R8 and `apps/android/app/proguard-rules.pro`; names are kept and resources are not shrunk. DJI SDK 4 loads packed code that R8 cannot see, so a minified build is implemented but unproven until registration, video and flight actions have been tested on an aircraft:
+
+```bash
+./gradlew -Pr3aktPublish=true -Pr3aktMinify=true :app:assembleDji4NetRelease
+```
 
 ## DJI app key
 

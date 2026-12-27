@@ -15,6 +15,13 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install pinned Rust toolchain
         run: rustup show active-toolchain || rustup toolchain install
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-host-${{ runner.os }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml') }}
       - run: scripts/check.sh
 
   android:
@@ -25,12 +32,20 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
       - uses: android-actions/setup-android@v3
         with:
           # The default list includes the obsolete "tools" package, which sdkmanager no longer serves.
           packages: platforms;android-35 build-tools;35.0.0 ndk;27.0.12077973
       - name: Install pinned Rust toolchain
         run: rustup show active-toolchain || rustup toolchain install
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-android-${{ runner.os }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml') }}
       - name: Build simulator and DJI 4 variants
         working-directory: apps/android
         run: ./gradlew --no-daemon :app:assembleSimDebug :app:assembleDji4Debug
