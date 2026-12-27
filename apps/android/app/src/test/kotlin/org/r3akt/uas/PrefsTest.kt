@@ -1,11 +1,48 @@
 package org.r3akt.uas
 
+import android.content.ContextWrapper
+import android.content.SharedPreferences
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.lang.reflect.Proxy
 
 class PrefsTest {
+    /** Preferences in a map, counting the reads. */
+    private class FakeContext : ContextWrapper(null) {
+        val stored = mutableMapOf<String, Any?>("radar_range_m" to 2000, "announce_interval_s" to 5L)
+        var reads = 0
+        private val editor: SharedPreferences.Editor = proxy { name, args ->
+            if (name.startsWith("put")) stored[args[0] as String] = args[1]
+            if (name == "apply") null else edit()
+        }
+        private fun edit() = editor
+        private val prefs: SharedPreferences = proxy { name, args ->
+            if (name == "edit") editor else { reads++; stored[args[0] as String] ?: args[1] }
+        }
+        override fun getSharedPreferences(name: String?, mode: Int) = prefs
+
+        private inline fun <reified T> proxy(crossinline call: (String, Array<out Any?>) -> Any?): T =
+            Proxy.newProxyInstance(T::class.java.classLoader, arrayOf(T::class.java)) { _, m, args -> call(m.name, args ?: emptyArray()) } as T
+    }
+
+    @Test
+    fun polledValuesAreReadOnceAndFollowTheirSetters() {
+        val c = FakeContext()
+        repeat(3) {
+            assertEquals(2000, Prefs.radarRangeM(c))
+            assertEquals(Prefs.ANNOUNCE_MIN_S, Prefs.announceIntervalS(c))
+        }
+        assertEquals(2, c.reads)
+        Prefs.setRadarRangeM(c, 5000)
+        Prefs.setAnnounceIntervalS(c, 900)
+        assertEquals(5000, Prefs.radarRangeM(c))
+        assertEquals(900L, Prefs.announceIntervalS(c))
+        assertEquals(5000, c.stored["radar_range_m"])
+        assertEquals(900L, c.stored["announce_interval_s"])
+    }
+
     @Test
     fun streamUrlValidation() {
         assertTrue(Prefs.validStreamUrl("rtmp://10.0.0.5:1935/uas/aircraft-1"))

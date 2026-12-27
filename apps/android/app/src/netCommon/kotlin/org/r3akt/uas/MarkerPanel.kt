@@ -16,12 +16,17 @@ import java.util.concurrent.Executor
  * back the MESH dialog's MARKERS panel and the OBSERVATIONS page. New markers are placed from the aim
  * cross ([AimMarkerPanel]). Every bridge call runs on [worker]: it may wait for the publisher.
  */
-class BridgeMarkerOps(override val worker: Executor, private val isPublishing: () -> Boolean) : MarkerOps {
+class BridgeMarkerOps(
+    override val worker: Executor,
+    /** Called on [worker] after every change, refused or not: a change that timed out may still be stored. */
+    private val onChanged: () -> Unit,
+    private val isPublishing: () -> Boolean,
+) : MarkerOps {
     override val publishing get() = isPublishing()
     override fun list() = markerList().map { MarkerOps.Marker(it.objectId, it.name, it.symbol, it.lat, it.lon, it.notes) }
     override fun pending() = publishStatus().markersPending.toString()
-    override fun moveHere(id: String) = markerMove(id).name
-    override fun delete(id: String) = markerDelete(id)
+    override fun moveHere(id: String) = try { markerMove(id).name } finally { onChanged() }
+    override fun delete(id: String) = try { markerDelete(id) } finally { onChanged() }
     override fun resendLastFix() = publishResendLastFix()
 }
 
@@ -30,10 +35,25 @@ class MarkerPanel(private val activity: Activity, private val ops: MarkerOps) {
     fun show() {
         val list = MarkerList(activity, ops)
         list.view.setPadding(32, 16, 32, 16)
-        AlertDialog.Builder(activity)
+        current?.dismiss()
+        current = AlertDialog.Builder(activity)
             .setTitle("Your markers")
             .setView(ScrollView(activity).apply { addView(list.view) })
             .setNegativeButton("CLOSE", null)
             .show()
+        owner = activity
+    }
+
+    companion object {
+        private var current: AlertDialog? = null
+        private var owner: Activity? = null
+
+        /** Closes the dialog left open on [activity], when it is destroyed. */
+        fun closeCurrent(activity: Activity) {
+            if (owner !== activity) return
+            current?.dismiss()
+            current = null
+            owner = null
+        }
     }
 }
