@@ -3,6 +3,7 @@ package org.r3akt.uas
 import android.app.Activity
 import android.app.Application
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Toast
@@ -51,7 +52,7 @@ class PublishingSource(
     @Volatile private var stoppedByPause = false
     @Volatile private var startError: String? = null
     @Volatile private var lastFix: Pair<TelemetrySample, () -> CameraPose?>? = null
-    /** The app's own markers as last read from its store, for the radar and the map. */
+    /** The app's own markers as last read from its store, for the radar and the map; see [readMarkers]. */
     @Volatile private var markerCache: List<OwnMarker> = emptyList()
     // Start and stop run here, in order: stop can block for one send's path wait (POST F1).
     private val worker = Executors.newSingleThreadExecutor()
@@ -74,7 +75,11 @@ class PublishingSource(
             override fun onActivityResumed(activity: Activity) {}
             override fun onActivityStopped(activity: Activity) {}
             override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) {}
-            override fun onActivityDestroyed(activity: Activity) {}
+            override fun onActivityDestroyed(activity: Activity) {
+                if (activity !is MainActivity) return
+                AimMarkerPanel.closeCurrent(activity)
+                MarkerPanel.closeCurrent(activity)
+            }
         })
     }
 
@@ -82,20 +87,25 @@ class PublishingSource(
         if (publishing) "MARKERS" to { activity -> MarkerPanel(activity, ownMarkers).show() }
         else "START PUBLISH" to { _ -> startPublishing() }
 
-    private val ownMarkers = BridgeMarkerOps(worker) { publishing }
+    private val ownMarkers = BridgeMarkerOps(worker, ::readMarkers) { publishing }
+
+    // Only this app's own calls change the store, all on [worker]: each reads it back there when done.
+    private fun readMarkers() {
+        runCatching { markerList() }.onSuccess { markerCache = it }
+    }
 
     override fun markerOps(): MarkerOps = ownMarkers
 
     // Markers are stored by the publisher, so placing one needs publishing on.
     override fun aimAction(): (Activity, HudView) -> Unit = { activity, hud ->
-        if (publishing) AimMarkerPanel(activity, hud, worker, { lastFix?.second?.invoke() }).show()
+        if (publishing) AimMarkerPanel(activity, hud, worker, { lastFix?.second?.invoke() }, onChanged = ::readMarkers).show()
         else hud.alert = "NO MARKER · PUBLISHING OFF" to "Open MESH, tap START PUBLISH"
     }
 
     // Radar pick (D-10 (b)): the aim-cross naming flow, placed at the picked range and true bearing.
     override fun radarPick(): (Activity, Double, Double) -> Unit = { activity, rangeM, bearingDeg ->
         val hud = hudIn(activity.window.decorView)
-        if (publishing && hud != null) AimMarkerPanel(activity, hud, worker, null, rangeM to bearingDeg).show()
+        if (publishing && hud != null) AimMarkerPanel(activity, hud, worker, null, rangeM to bearingDeg, ::readMarkers).show()
         else Toast.makeText(activity, "NO MARKER · PUBLISHING OFF: open MESH, tap START PUBLISH", Toast.LENGTH_LONG).show()
     }
 
@@ -107,8 +117,24 @@ class PublishingSource(
     // "SIMULATED · " note prefix (markers.rs), so it counts as simulated.
     override fun contacts(): List<Contact> {
         val own = markerCache
-        val received = receivedMarkers().filter { r -> own.none { it.objectId == r.marker.objectId } }
-        return inner.contacts() + own.map { m ->
+        val now = SystemClock.elapsedRealtime()
+        if (own !== shownOwn || now - shownAtMs >= RECEIVED_PERIOD_MS) {
+            shown = markerContacts(own)
+            shownOwn = own
+            shownAtMs = now
+        }
+        return inner.contacts() + shown
+    }
+
+    // The marker contacts last built, from which own markers and when; used on the main thread only.
+    private var shown: List<Contact> = emptyList()
+    private var shownOwn: List<OwnMarker>? = null
+    private var shownAtMs = 0L
+
+    private fun markerContacts(own: List<OwnMarker>): List<Contact> {
+        val ownIds = own.mapTo(HashSet()) { it.objectId }
+        val received = receivedMarkers().filter { it.marker.objectId !in ownIds }
+        return own.map { m ->
             Contact(
                 id = m.objectId, name = m.name, symbol = m.symbol, lat = m.lat, lon = m.lon,
                 source = "this app",
@@ -134,7 +160,7 @@ class PublishingSource(
                 val h = hub()
                 publishStart(storeDir, h.address.orEmpty(), h.destination.orEmpty(), h.teamUid)
             }.exceptionOrNull()?.let { it.message ?: it.toString() }
-            if (startError != null) publishing = false
+            if (startError == null) readMarkers() else publishing = false
         }
     }
 
@@ -184,8 +210,6 @@ class PublishingSource(
             lastFix = it
             publishOfferFix(it.first)
         }
-        // The store is read on the worker, like every other marker call.
-        worker.execute { markerCache = runCatching { markerList() }.getOrDefault(markerCache) }
         val status = publishStatus()
         // MESH is on while the Reticulum interface to the hub reports its stream connected.
         return state.copy(
@@ -257,6 +281,8 @@ class PublishingSource(
     }
 
     private companion object {
+        /** The received markers are copied out of Rust this often, not on every 10 Hz poll. */
+        const val RECEIVED_PERIOD_MS = 1000L
         const val STREAM_TRIES = 3
         const val STREAM_RETRY_MS = 2000L
     }

@@ -35,6 +35,7 @@ class MainActivity : Activity() {
     private var lastRejection: String? = null
     /** The page open over the cockpit, if any; the cockpit keeps polling underneath. */
     private var page: ScreenPage? = null
+    private var report: AlertDialog? = null
     /** The contacts of the last tick; null when reading them failed. */
     private var contacts: List<Contact>? = null
 
@@ -117,6 +118,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         closePage()
+        report?.dismiss()
         SessionLog.end()
         super.onDestroy()
     }
@@ -160,7 +162,8 @@ class MainActivity : Activity() {
             setTextIsSelectable(true)
             this.text = "R3AKT UAS (${Variant.source.name})\n\n$report" + (lastRejection?.let { "\n\n$it" } ?: "")
         }
-        AlertDialog.Builder(this)
+        this.report?.dismiss()
+        this.report = AlertDialog.Builder(this)
             .setView(ScrollView(this).apply { addView(text) })
             .setPositiveButton(android.R.string.ok, null)
             .apply { Variant.source.logAction()?.let { (label, action) -> setNeutralButton(label) { _, _ -> action(this@MainActivity) } } }

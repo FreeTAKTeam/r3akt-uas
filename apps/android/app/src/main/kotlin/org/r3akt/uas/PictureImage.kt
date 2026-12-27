@@ -37,7 +37,7 @@ object PictureImage {
             q -= 10
             out = jpeg(img, q)
         }
-        img.recycle()
+        if (img !== frame) img.recycle()
         return out
     }
 
@@ -47,12 +47,13 @@ object PictureImage {
         return jpeg(img, REDUCED_QUALITY).also { if (img !== frame) img.recycle() }
     }
 
+    // Android may return its source bitmap uncopied from either call; the caller's frame is never recycled here.
     private fun crop(frame: Bitmap, maxW: Int, maxH: Int): Bitmap {
         val (x, y, cw, ch) = centre43(frame.width, frame.height)
         val (w, h) = fit(cw, ch, maxW, maxH)
         val cut = Bitmap.createBitmap(frame, x, y, cw, ch)
         if (cw == w && ch == h) return cut
-        return Bitmap.createScaledBitmap(cut, w, h, true).also { if (it !== cut) cut.recycle() }
+        return Bitmap.createScaledBitmap(cut, w, h, true).also { if (it !== cut && cut !== frame) cut.recycle() }
     }
 
     private fun jpeg(img: Bitmap, quality: Int): ByteArray =
