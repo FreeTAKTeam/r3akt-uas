@@ -50,6 +50,7 @@ class RadarScreen(private val activity: Activity, close: () -> Unit) : ScreenPag
     private var state = HudState(status = "", simulated = false)
     private var rangeM = Prefs.radarRangeM(activity)
     private var contacts: List<Contact> = emptyList()
+    private var contactsFailed = false
     /** Each contact with its range and true bearing; empty without aircraft position. */
     private var placed: List<Placed> = emptyList()
     private var selection = RadarLogic.select(emptyList(), 1.0)
@@ -106,11 +107,12 @@ class RadarScreen(private val activity: Activity, close: () -> Unit) : ScreenPag
         this.state = state
         now = System.currentTimeMillis()
         this.contacts = contacts.orEmpty()
+        contactsFailed = contacts == null
         val lat = state.latitudeDeg
         val lon = state.longitudeDeg
         // UAS-RAD-008: without the aircraft's own position nothing is placed.
+        val r = FloatArray(2)
         placed = if (lat == null || lon == null) emptyList() else this.contacts.map { c ->
-            val r = FloatArray(2)
             Location.distanceBetween(lat, lon, c.lat, c.lon, r)
             Placed(c, r[0].toDouble(), RadarLogic.normalize(r[1].toDouble()))
         }
@@ -121,6 +123,7 @@ class RadarScreen(private val activity: Activity, close: () -> Unit) : ScreenPag
         selection = RadarLogic.select(placed.map { it.rangeM }, rangeM.toDouble())
         showStatus()
         showDetails()
+        radar.place()
         radar.invalidate()
     }
 
@@ -158,7 +161,8 @@ class RadarScreen(private val activity: Activity, close: () -> Unit) : ScreenPag
             if (selection.beyond > 0) lines += "${selection.beyond} BEYOND ${RadarLogic.distance(rangeM.toDouble())}" to Hud.DIM
             val aged = selection.drawn.count { aged(placed[it].contact) }
             if (aged > 0) lines += "$aged AGED (DIMMED)" to Hud.DIM
-        } else if (contacts.isEmpty()) lines += "NO CONTACTS" to Hud.DIM
+        } else if (contactsFailed) lines += "CONTACTS UNAVAILABLE" to Hud.AMBER
+        else if (contacts.isEmpty()) lines += "NO CONTACTS" to Hud.DIM
         if (Variant.source.radarPick() != null) lines += "LONG-PRESS AN EMPTY SPOT TO PLACE A MARKER" to Hud.DIM
         status.text = spans(lines)
         radar.contentDescription = "Radar, ${lines.joinToString(", ") { it.first.lowercase() }}"
@@ -171,7 +175,7 @@ class RadarScreen(private val activity: Activity, close: () -> Unit) : ScreenPag
         if (id == null) return
         val c = contacts.firstOrNull { it.id == id }
         if (c == null) {
-            details.text = spans(listOf("NO LONGER REPORTED" to Hud.AMBER, "id $id" to Hud.DIM))
+            details.text = spans(listOf((if (contactsFailed) "CONTACTS UNAVAILABLE" else "NO LONGER REPORTED") to Hud.AMBER, "id $id" to Hud.DIM))
             return
         }
         val p = placed.firstOrNull { it.contact.id == id }
@@ -226,11 +230,25 @@ class RadarScreen(private val activity: Activity, close: () -> Unit) : ScreenPag
         private val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = frame.mono }
         private val dash = DashPathEffect(floatArrayOf(3 * k, 3 * k), 0f)
         private val path = Path()
+        private val cardinals = listOf("N" to 0.0, "E" to 90.0, "S" to 180.0, "W" to 270.0)
         private var cx = 0f
         private var cy = 0f
         private var radius = 1f
-        /** What was drawn last, with screen offsets, for taps. */
+        /** What is drawn, nearest first, with screen offsets, for taps. */
         private var shown: List<Pair<Placed, Pair<Double, Double>>> = emptyList()
+
+        /** Places the selected contacts for drawing and taps. */
+        fun place() {
+            cx = width / 2f
+            cy = height / 2f
+            radius = min(width, height) / 2f - 26 * k
+            shown = if (radius <= 0) emptyList() else selection.drawn.map { i ->
+                val p = placed[i]
+                p to RadarLogic.project(p.rangeM, p.bearingDeg, state.headingDeg, rangeM.toDouble(), radius.toDouble())
+            }
+        }
+
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) = place()
 
         private val gestures = GestureDetector(activity, object : GestureDetector.SimpleOnGestureListener() {
             override fun onDown(e: MotionEvent) = true
@@ -257,9 +275,6 @@ class RadarScreen(private val activity: Activity, close: () -> Unit) : ScreenPag
         }
 
         override fun onDraw(c: Canvas) {
-            cx = width / 2f
-            cy = height / 2f
-            radius = min(width, height) / 2f - 26 * k
             if (radius <= 0) return
             val hdg = state.headingDeg
             val north = hdg ?: 0.0
@@ -281,7 +296,7 @@ class RadarScreen(private val activity: Activity, close: () -> Unit) : ScreenPag
                 c.drawLine(cx + inner * sin(a).toFloat(), cy - inner * cos(a).toFloat(),
                     cx + radius * sin(a).toFloat(), cy - radius * cos(a).toFloat(), line)
             }
-            for ((name, deg) in listOf("N" to 0.0, "E" to 90.0, "S" to 180.0, "W" to 270.0)) {
+            for ((name, deg) in cardinals) {
                 val a = Math.toRadians(deg - north)
                 val r = radius + 14 * k
                 write(c, name, cx + r * sin(a).toFloat(), cy - r * cos(a).toFloat() + 5 * k, 14f, if (name == "N") Hud.WHITE else Hud.GREEN)
@@ -302,15 +317,10 @@ class RadarScreen(private val activity: Activity, close: () -> Unit) : ScreenPag
             }
             if (state.latitudeDeg == null || state.longitudeDeg == null) {
                 write(c, "NO AIRCRAFT POSITION", cx, cy - 18 * k, 14f, Hud.AMBER)
-                shown = emptyList()
                 return
             }
 
             // Contacts, nearest drawn last so they stay on top.
-            shown = selection.drawn.map { i ->
-                val p = placed[i]
-                p to RadarLogic.project(p.rangeM, p.bearingDeg, hdg, rangeM.toDouble(), radius.toDouble())
-            }
             val r = 6 * k
             for ((p, xy) in shown.asReversed()) {
                 val x = cx + xy.first.toFloat()
@@ -318,10 +328,8 @@ class RadarScreen(private val activity: Activity, close: () -> Unit) : ScreenPag
                 line.strokeWidth = 1 * k
                 val old = aged(p.contact)
                 // UAS-RAD-007: aged contacts stay visible, dimmed and ringed with a dashed line.
-                if (old) c.saveLayerAlpha(x - 3 * r, y - 3 * r, x + 3 * r, y + 3 * r, 90)
-                ContactSymbol.draw(c, p.contact.symbol, x, y, r, fill, line)
+                ContactSymbol.draw(c, p.contact.symbol, x, y, r, fill, line, if (old) 90 else 255)
                 if (old) {
-                    c.restore()
                     line.color = Hud.AMBER
                     line.pathEffect = dash
                     c.drawCircle(x, y, r * 1.9f, line)

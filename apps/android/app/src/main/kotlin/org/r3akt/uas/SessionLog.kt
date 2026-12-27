@@ -81,9 +81,9 @@ object SessionLog {
         if (state.airborne == true && lat != null && lon != null && lastFixNs.let { it == null || now - it >= FIX_INTERVAL_MS * 1_000_000 }) {
             lastFixNs = now
             emit("fix") {
-                put("lat", lat)
-                put("lon", lon)
-                put("alt_m", state.altitudeM ?: JSONObject.NULL)
+                put("lat", finite(lat))
+                put("lon", finite(lon))
+                put("alt_m", finite(state.altitudeM))
                 put("alt_ref", state.altitudeReference.name)
             }
         }
@@ -110,6 +110,9 @@ object SessionLog {
         if (file.name != currentFile) file.delete()
         done()
     }
+
+    /** JSON has no NaN or infinity and `put` throws on them; such a value is recorded as unknown. */
+    internal fun finite(v: Double?): Any = v?.takeIf { it.isFinite() } ?: JSONObject.NULL
 
     private fun dir(context: Context) = File(context.filesDir, "sessions")
 

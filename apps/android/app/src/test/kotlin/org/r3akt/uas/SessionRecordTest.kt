@@ -1,5 +1,6 @@
 package org.r3akt.uas
 
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -47,5 +48,30 @@ class SessionRecordTest {
     @Test
     fun otherFormatIsNotRead() {
         assertNull(SessionRecord.parse(listOf("""{"type":"session","format":"other"}""")))
+    }
+
+    @Test
+    fun oneBadEventLosesOnlyItself() {
+        val r = SessionRecord.parse(listOf(
+            """{"type":"session","seq":0,"time_ms":1000,"format":"r3akt-uas-session/1","session_id":"x","variant":"DJI SDK 4","simulated":false}""",
+            """{"type":"airborne","seq":1,"time_ms":2000,"airborne":"yes"}""",
+            """{"type":"fix","seq":2,"time_ms":2000,"lat":"?","lon":7,"alt_m":99,"alt_ref":"TAKEOFF_RELATIVE"}""",
+            """{"type":"action","seq":3,"time_ms":2500,"action":"LAND","error":7}""",
+            """{"type":"fix","seq":4,"time_ms":3000,"lat":null,"lon":7,"alt_m":20,"alt_ref":"TAKEOFF_RELATIVE"}""",
+            """{"type":"airborne","seq":5,"time_ms":4000,"airborne":true}""",
+        ))!!
+        assertEquals(listOf(4L, 5L), r.events.map { it.seq })
+        assertEquals("FIX position unknown · 20 m above take-off", r.events[0].text)
+        assertEquals(20.0, r.maxTakeoffAltM!!, 0.0)
+        assertEquals(1, r.flights)
+        assertEquals(0, r.actions)
+    }
+
+    @Test
+    fun nonFiniteNumbersAreRecordedAsUnknown() {
+        for (v in listOf(null, Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY)) {
+            assertEquals("""{"alt_m":null}""", JSONObject().put("alt_m", SessionLog.finite(v)).toString())
+        }
+        assertEquals(1.5, SessionLog.finite(1.5))
     }
 }

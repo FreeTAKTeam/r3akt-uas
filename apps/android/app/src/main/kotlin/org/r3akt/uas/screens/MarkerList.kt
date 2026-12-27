@@ -10,6 +10,7 @@ import android.widget.TextView
 import android.widget.Toast
 import org.r3akt.uas.MarkerOps
 import org.r3akt.uas.hud.Hud
+import java.util.Locale
 
 /**
  * The app's own operator markers with MOVE HERE, DELETE and RESEND LAST FIX: one list for the
@@ -54,11 +55,17 @@ class MarkerList(private val activity: Activity, private val ops: MarkerOps) {
                 }, LinearLayout.LayoutParams(24, 24).apply { marginEnd = 16 })
                 addView(TextView(activity).apply {
                     setTextColor(Hud.WHITE)
-                    text = "${m.name} · ${m.symbol}\n%.5f, %.5f".format(m.lat, m.lon) + (m.notes?.let { "\n$it" } ?: "")
+                    text = "${m.name} · ${m.symbol}\n%.5f, %.5f".format(Locale.ROOT, m.lat, m.lon) + (m.notes?.let { "\n$it" } ?: "")
                 }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
                 addView(Button(activity).apply {
                     text = "MOVE HERE"
-                    setOnClickListener { run("moved") { ops.moveHere(m.id) } }
+                    setOnClickListener {
+                        AlertDialog.Builder(activity)
+                            .setMessage("Move ${m.name} to the aircraft's position? The move is sent to the hub.")
+                            .setPositiveButton("MOVE HERE") { _, _ -> run("moved") { ops.moveHere(m.id) } }
+                            .setNegativeButton("CANCEL", null)
+                            .show()
+                    }
                 })
                 addView(Button(activity).apply {
                     text = "DELETE"

@@ -19,9 +19,9 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import org.r3akt.uas.Contact
-import org.r3akt.uas.Variant
 import org.r3akt.uas.hud.Hud
 import org.r3akt.uas.hud.HudState
+import java.util.Locale
 import kotlin.math.hypot
 
 /** This session's flight track, fed by the cockpit's poll so it is complete while the map is closed. */
@@ -98,7 +98,7 @@ private class MapView(context: Context, private val mono: Typeface) : View(conte
         // Never the phone's location: without the aircraft, start on a contact or show nothing.
         if (centre == null) centre = contacts.firstOrNull()?.let { LatLon(it.lat, it.lon) }
         contentDescription = "Map. " + (if (aircraft() == null) "No aircraft position. " else "") +
-            "Contacts: " + contacts.joinToString(", ") { it.name }.ifEmpty { "none" }
+            "Contacts: " + if (contactsFailed) "unavailable" else contacts.joinToString(", ") { it.name }.ifEmpty { "none" }
         showDetails()
         invalidate()
     }
@@ -156,13 +156,12 @@ private class MapView(context: Context, private val mono: Typeface) : View(conte
         val range = if (a == null) "DIST —  BRG —  (no aircraft position)" else {
             val r = FloatArray(2)
             Location.distanceBetween(a.lat, a.lon, k.lat, k.lon, r)
-            "DIST %.0f m  BRG %03.0f°  from aircraft".format(r[0], (r[1] + 360) % 360)
+            "DIST %.0f m  BRG %s  from aircraft".format(Locale.ROOT, r[0], RadarLogic.bearing(r[1].toDouble()))
         }
         val now = System.currentTimeMillis()
-        val age = { t: Long? -> if (t == null) "unknown" else ((now - t) / 1000).let { if (it < 120) "$it s" else if (it < 7200) "${it / 60} min" else "${it / 3600} h" } }
         details.text = "${k.name}${if (k.simulated) "  [SIMULATED]" else ""}\n" +
             "SOURCE ${k.source}\n$range\n" +
-            "AGE position ${age(k.positionTimeMs)} · contact ${age(k.contactTimeMs)} · received ${age(k.receivedTimeMs)}"
+            "AGE position ${RadarLogic.age(k.positionTimeMs, now)} · contact ${RadarLogic.age(k.contactTimeMs, now)} · received ${RadarLogic.age(k.receivedTimeMs, now)}"
         details.visibility = VISIBLE
     }
 
@@ -181,12 +180,9 @@ private class MapView(context: Context, private val mono: Typeface) : View(conte
             val sx = { q: LatLon -> (w / 2 + p.x(q)).toFloat() }
             val sy = { q: LatLon -> (h / 2 + p.y(q)).toFloat() }
             path.reset()
-            var pen = false
-            for (q in sessionTrack.points) {
-                if (q == null) { pen = false; continue }
-                if (pen) path.lineTo(sx(q), sy(q)) else path.moveTo(sx(q), sy(q))
-                pen = true
-            }
+            traceTrack(sessionTrack.points, p, w / 2.0 + 2 * d, h / 2.0 + 2 * d,
+                move = { x, y -> path.moveTo((w / 2 + x).toFloat(), (h / 2 + y).toFloat()) },
+                line = { x, y -> path.lineTo((w / 2 + x).toFloat(), (h / 2 + y).toFloat()) })
             line.color = Hud.GREEN_DIM; line.strokeWidth = 2 * d
             c.drawPath(path, line)
             line.strokeWidth = 1.5f * d
@@ -225,7 +221,7 @@ private class MapView(context: Context, private val mono: Typeface) : View(conte
         path.reset()
         path.moveTo(m, by - 6 * d); path.lineTo(m, by); path.lineTo(m + px, by); path.lineTo(m + px, by - 6 * d)
         c.drawPath(path, line)
-        write(c, if (metres >= 1000) "%.0f km".format(metres / 1000) else "%.0f m".format(metres), m, by - 10 * d, 12f, Hud.WHITE)
+        write(c, if (metres >= 1000) "%.0f km".format(Locale.ROOT, metres / 1000) else "%.0f m".format(Locale.ROOT, metres), m, by - 10 * d, 12f, Hud.WHITE)
         write(c, "NO BASEMAP · NORTH UP", w - m, h - m, 10f, Hud.DIM, Paint.Align.RIGHT)
     }
 

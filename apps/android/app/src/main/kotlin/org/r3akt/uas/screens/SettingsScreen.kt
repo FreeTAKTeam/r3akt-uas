@@ -1,6 +1,7 @@
 package org.r3akt.uas.screens
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.graphics.Typeface
 import android.os.SystemClock
 import android.text.InputType
@@ -81,7 +82,7 @@ class SettingsScreen(private val activity: Activity, close: () -> Unit) : Screen
                         }
                         showStream()
                     }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1.5f))
-                    addView(action("CLEAR") { Prefs.setStreamUrl(activity, null); showStream() },
+                    addView(action("CLEAR") { confirmClear("Clear the video server URL?") { Prefs.setStreamUrl(activity, null); showStream() } },
                         LinearLayout.LayoutParams(0, WRAP_CONTENT, 1.5f))
                 })
                 addView(LinearLayout(activity).apply {
@@ -110,8 +111,10 @@ class SettingsScreen(private val activity: Activity, close: () -> Unit) : Screen
                         addView(View(activity), LinearLayout.LayoutParams(0, WRAP_CONTENT, 7f))
                         addView(action("SAVE") { saveHub() }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1.5f))
                         addView(action("CLEAR") {
-                            Prefs.setHub(activity, Prefs.Hub(null, null, null))
-                            listOf(hubAddress, hubDestination, hubTeam).forEach { it.text.clear() }
+                            confirmClear("Clear the hub address, destination and team?") {
+                                Prefs.setHub(activity, Prefs.Hub(null, null, null))
+                                listOf(hubAddress, hubDestination, hubTeam).forEach { it.text.clear() }
+                            }
                         }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1.5f))
                     })
                     addView(text(
@@ -234,6 +237,14 @@ class SettingsScreen(private val activity: Activity, close: () -> Unit) : Screen
         streamNow.textSize = 13f
         streamNow.setTextColor(if (url == null && !fromHub) Hud.AMBER else Hud.WHITE)
         streamNow.setPadding(0, 0, 0, PageFrame.dp(activity, 6))
+    }
+
+    private fun confirmClear(message: String, clear: () -> Unit) {
+        AlertDialog.Builder(activity)
+            .setMessage(message)
+            .setPositiveButton("CLEAR") { _, _ -> clear() }
+            .setNegativeButton("CANCEL", null)
+            .show()
     }
 
     private fun action(label: String, onClick: () -> Unit) = text(label, frame.label, 14f, Hud.GREEN).apply {
