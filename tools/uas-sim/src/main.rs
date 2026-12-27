@@ -157,7 +157,13 @@ fn publish(args: &[String]) -> Result<(), String> {
 #[cfg(feature = "publish")]
 fn marker_step(seq: u32, mark_at: Option<u32>, move_at: Option<u32>, delete_at: Option<u32>) {
     use r3akt_uas_app::markers as m;
-    let mine = || m::marker_list().into_iter().next().map(|o| o.object_id);
+    let mine = || {
+        m::marker_list()
+            .expect("marker store")
+            .into_iter()
+            .next()
+            .map(|o| o.object_id)
+    };
     let result = if mark_at == Some(seq) {
         m::marker_create("UAS Alpha-1", m::Affiliation::Hostile).map(|o| format!("created {o:?}"))
     } else if move_at == Some(seq) {
