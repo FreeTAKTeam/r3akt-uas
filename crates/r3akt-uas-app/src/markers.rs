@@ -560,14 +560,17 @@ pub fn marker_delete(object_id: &str) -> Result<(), PublishError> {
     remove(&dir, object_id).map_err(refused)
 }
 
-/// The app's markers in their last sent state (never the hub's state).
+/// The app's markers in their last sent state (never the hub's state); none before the first publish.
+///
+/// # Errors
+/// The local store cannot be read.
 #[uniffi::export]
-#[must_use]
-pub fn marker_list() -> Vec<OwnMarker> {
-    store_dir()
-        .and_then(|dir| list(&dir).ok())
-        .map(|all| all.iter().map(OwnMarker::from).collect())
-        .unwrap_or_default()
+pub fn marker_list() -> Result<Vec<OwnMarker>, PublishError> {
+    let Some(dir) = store_dir() else {
+        return Ok(Vec::new());
+    };
+    let all = list(&dir).map_err(refused)?;
+    Ok(all.iter().map(OwnMarker::from).collect())
 }
 
 // ---- Local list of own markers, in the shared map-core marker store ----------

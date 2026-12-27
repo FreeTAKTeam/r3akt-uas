@@ -33,19 +33,22 @@ class MarkerList(private val activity: Activity, private val ops: MarkerOps) {
     init { refresh() }
 
     fun refresh() = ops.worker.execute {
-        val markers = runCatching { ops.list() }.getOrDefault(emptyList())
+        val markers = runCatching { ops.list() }.getOrNull()
         val pending = runCatching { ops.pending() }.getOrDefault("?")
         val publishing = ops.publishing
         activity.runOnUiThread { show(markers, pending, publishing) }
     }
 
-    private fun show(markers: List<MarkerOps.Marker>, pending: String, publishing: Boolean) {
+    private fun show(markers: List<MarkerOps.Marker>?, pending: String, publishing: Boolean) {
         // Stored is not sent: the outbox may still hold the latest change (UAS-PRD-010).
         header.text = (if (publishing) "" else "Publishing is off: open MESH, tap START PUBLISH.\n") +
             "This app's markers (last change made here)\n$pending change(s) stored, waiting for the hub"
         rows.removeAllViews()
-        if (markers.isEmpty()) rows.addView(TextView(activity).apply { text = "none"; setTextColor(Hud.DIM) })
-        for (m in markers) {
+        if (markers.isNullOrEmpty()) rows.addView(TextView(activity).apply {
+            text = if (markers == null) "The marker list could not be read" else "none"
+            setTextColor(if (markers == null) Hud.AMBER else Hud.DIM)
+        })
+        for (m in markers.orEmpty()) {
             rows.addView(LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
