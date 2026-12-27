@@ -14,8 +14,8 @@ import java.util.Locale
 
 /**
  * The app's own operator markers with MOVE HERE, DELETE and RESEND LAST FIX: one list for the
- * MESH's MARKERS panel and the OBSERVATIONS page. Every [MarkerOps] call runs on its worker.
- * It shows the last change made here and how many are still stored; never the hub's state.
+ * MESH's MARKERS panel and the OBSERVATIONS page, re-read every second while on screen. Every [MarkerOps] call runs on its worker.
+ * It shows the last change made here or received and how many are still stored; never the hub's state.
  */
 class MarkerList(private val activity: Activity, private val ops: MarkerOps) {
     private val header = TextView(activity).apply { setTextColor(Hud.WHITE) }
@@ -30,19 +30,34 @@ class MarkerList(private val activity: Activity, private val ops: MarkerOps) {
         })
     }
 
-    init { refresh() }
+    private var shown: Any? = null
+    private val poll: Runnable = Runnable { refresh() }
 
-    fun refresh() = ops.worker.execute {
+    init {
+        view.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) { refresh() }
+            override fun onViewDetachedFromWindow(v: View) { v.removeCallbacks(poll) }
+        })
+    }
+
+    fun refresh(): Unit = ops.worker.execute {
         val markers = runCatching { ops.list() }.getOrNull()
         val pending = runCatching { ops.pending() }.getOrDefault("?")
         val publishing = ops.publishing
-        activity.runOnUiThread { show(markers, pending, publishing) }
+        activity.runOnUiThread {
+            // Rebuilt only on a change, so a tap or the scroll position is not lost every second.
+            val now = Triple(markers, pending, publishing)
+            if (now != shown) show(markers, pending, publishing)
+            shown = now
+            view.removeCallbacks(poll)
+            if (view.isAttachedToWindow) view.postDelayed(poll, 1000)
+        }
     }
 
     private fun show(markers: List<MarkerOps.Marker>?, pending: String, publishing: Boolean) {
         // Stored is not sent: the outbox may still hold the latest change (UAS-PRD-010).
         header.text = (if (publishing) "" else "Publishing is off: open MESH, tap START PUBLISH.\n") +
-            "This app's markers (last change made here)\n$pending change(s) stored, waiting for the hub"
+            "This app's markers (last change made here or received from others)\n$pending change(s) stored, waiting for the hub"
         rows.removeAllViews()
         if (markers.isNullOrEmpty()) rows.addView(TextView(activity).apply {
             text = if (markers == null) "The marker list could not be read" else "none"
@@ -57,8 +72,8 @@ class MarkerList(private val activity: Activity, private val ops: MarkerOps) {
                     contentDescription = m.symbol
                 }, LinearLayout.LayoutParams(24, 24).apply { marginEnd = 16 })
                 addView(TextView(activity).apply {
-                    setTextColor(Hud.WHITE)
-                    text = "${m.name} · ${m.symbol}\n%.5f, %.5f".format(Locale.ROOT, m.lat, m.lon) + (m.notes?.let { "\n$it" } ?: "")
+                    setTextColor(if (m.stale) Hud.DIM else Hud.WHITE)
+                    text = "${m.name} · ${m.symbol}${if (m.stale) " · STALE, OFF THE MAP" else ""}\n%.5f, %.5f".format(Locale.ROOT, m.lat, m.lon) + (m.notes?.let { "\n$it" } ?: "")
                 }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
                 addView(Button(activity).apply {
                     text = "MOVE HERE"

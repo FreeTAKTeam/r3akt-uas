@@ -14,7 +14,7 @@ interface MarkerOps {
     /** True while publishing runs; markers are stored by the publisher. */
     val publishing: Boolean
 
-    /** The app's markers in their last sent state, never the hub's state. */
+    /** The app's markers: the last change made here, or a newer one received from anyone. */
     fun list(): List<Marker>
 
     /** How many marker changes are stored, waiting for the hub, as text ("?" when unknown). */
@@ -29,5 +29,8 @@ interface MarkerOps {
     /** Sends the last aircraft fix again. */
     fun resendLastFix()
 
-    data class Marker(val id: String, val name: String, val symbol: String, val lat: Double, val lon: Double, val notes: String?)
+    /** @param stale not changed within its lifetime (a day unless the hub set one), so off the map and radar. */
+    data class Marker(
+        val id: String, val name: String, val symbol: String, val lat: Double, val lon: Double, val notes: String?, val stale: Boolean,
+    )
 }

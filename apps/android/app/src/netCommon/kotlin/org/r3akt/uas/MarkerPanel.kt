@@ -23,7 +23,9 @@ class BridgeMarkerOps(
     private val isPublishing: () -> Boolean,
 ) : MarkerOps {
     override val publishing get() = isPublishing()
-    override fun list() = markerList().map { MarkerOps.Marker(it.objectId, it.name, it.symbol, it.lat, it.lon, it.notes) }
+    override fun list() = System.currentTimeMillis().let { now ->
+        markerList().map { MarkerOps.Marker(it.objectId, it.name, it.symbol, it.lat, it.lon, it.notes, stale = it.staleAtMs <= now) }
+    }
     override fun pending() = publishStatus().markersPending.toString()
     override fun moveHere(id: String) = try { markerMove(id).name } finally { onChanged() }
     override fun delete(id: String) = try { markerDelete(id) } finally { onChanged() }

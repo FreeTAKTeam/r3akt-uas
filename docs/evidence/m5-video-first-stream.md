@@ -19,9 +19,22 @@ One run on real hardware, for UAS-VID-001 and UAS-PRD-009. The server address, s
 
 The operator reported that everything worked as expected.
 
+## Second run, same day, with the aircraft airborne
+
+Same phone and hand-entered address, over mobile data. The app version was not recorded (0.1.0-alpha.2 or 0.2.0 may have been installed by then). RCH ran a build of its `main` at 6f8cc4d5.
+
+| Time (UTC) | Event |
+|---|---|
+| 17:07:22 | Publishing accepted; closed by the phone's side (EOF) at 17:07:33 |
+| 17:08:02 | Publishing accepted again; watched over WebRTC from 17:08:30 |
+| 17:10:01 | A picture marker placed during the stream records the camera 27.4 m above take-off |
+| 17:18:42 | Ended by a stop in RCH, after 10 min 40 s |
+
+Aircraft position reports kept reaching the hub every 5 seconds or so throughout. The cause of the first, 11-second drop is unknown. The operator reported slow hub commands during the stream; not explained.
+
 ## Not shown
 
-- Streaming in flight. The run was planned for the ground; no flight state, aircraft model or screenshot was recorded.
+- The aircraft model, a flight record or a screenshot for either run.
 - The received picture size, bitrate, delay and quality, and the qualities MEDIUM, HIGH and ORIGINAL.
 - Why the stream ended (operator or drop), and recovery after a network loss.
 - HLS and RTSP viewing: both are off on this server.
