@@ -5,7 +5,8 @@
 //! `r3akt_profile_rch::encode_commands`. Durability belongs to the LXMF-rs custody
 //! outbox driven by the publisher (`publish.rs`); nothing here queues or retries.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use r3akt_map_core::marker_picture::{self as picture, MarkerPicture, PictureCamera, PictureCrop};
 use r3akt_map_core::{MarkerDraft, MarkerRecord, Position, marker};
@@ -117,15 +118,19 @@ pub(crate) fn position_note(simulated: bool) -> String {
 
 /// The fields map for one change: a mission command on field 9 and, with a team, field 11,
 /// both written by the shared encoder; RCH relays the result to that team's REM clients.
-/// One fixed `command_id` per stored message, so a re-sent copy is the same command.
+/// One fixed `command_id` per stored message, so a re-sent copy is the same command; a move's
+/// carries `updated_ts_ms`, which [`next_update_ms`] keeps different for every move of a marker.
 pub(crate) fn message(
     change: Change,
     record: &MarkerRecord,
     source: &str,
     team: Option<&str>,
-    now_ms: i64,
 ) -> Result<Vec<u8>, String> {
-    encode(envelope(change, record, source, now_ms), team, None)
+    encode(
+        envelope(change, record, source, record.updated_ts_ms),
+        team,
+        None,
+    )
 }
 
 /// A picture marker's create with its thumbnail in LXMF field 6 (UAS-OBS-005, `picture-marker.md`
@@ -244,6 +249,12 @@ pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+/// The time of the next change to `record`: now, but always after its last change, whatever the
+/// clock did since.
+fn next_update_ms(record: &MarkerRecord, now_ms: i64) -> i64 {
+    now_ms.max(record.updated_ts_ms.saturating_add(1))
 }
 
 /// Oldest aircraft fix a marker is placed from; fix times are whole seconds, so this allows
@@ -422,7 +433,7 @@ pub fn marker_create_picture(
 /// Saves `record` in the local list, then shares it with `submit`. Saving first means a failed
 /// save never leaves a shared marker reported as not placed (issue #21). A refused share puts
 /// `previous` back (or removes a new marker); one the worker may still finish keeps the save.
-fn save_then_share(
+pub(crate) fn save_then_share(
     dir: &Path,
     record: &MarkerRecord,
     previous: Option<&MarkerRecord>,
@@ -493,7 +504,7 @@ pub(crate) fn offset_note(simulated: bool, bearing_deg: f64, range_m: f64) -> St
     format!(
         "{}{range_m:.0} m at {:03.0}° true from aircraft position (operator offset)",
         if simulated { "SIMULATED · " } else { "" },
-        bearing_deg.rem_euclid(360.0),
+        crate::dji::degrees_360(bearing_deg.round()),
     )
 }
 
@@ -527,7 +538,7 @@ pub fn marker_move(object_id: &str) -> Result<OwnMarker, PublishError> {
     let position =
         Position::new(fix.latitude_deg, fix.longitude_deg).map_err(|e| refused(e.to_string()))?;
     let mut record = previous.clone();
-    record.move_to(position, now_ms());
+    record.move_to(position, next_update_ms(&previous, now_ms()));
     record.notes = Some(position_note(fix.simulated));
     save_then_share(&dir, &record, Some(&previous), || {
         submit_marker(Change::Move, record.clone())
@@ -541,9 +552,10 @@ pub fn marker_move(object_id: &str) -> Result<OwnMarker, PublishError> {
 #[uniffi::export]
 pub fn marker_delete(object_id: &str) -> Result<(), PublishError> {
     let dir = store_dir().ok_or_else(|| refused("start publishing first"))?;
-    let record = load(&dir, object_id)
+    let mut record = load(&dir, object_id)
         .map_err(refused)?
         .ok_or_else(|| refused("not one of this app's markers"))?;
+    record.updated_ts_ms = next_update_ms(&record, now_ms());
     submit_marker(Change::Delete, record).map_err(refused)?;
     remove(&dir, object_id).map_err(refused)
 }
@@ -560,27 +572,45 @@ pub fn marker_list() -> Vec<OwnMarker> {
 
 // ---- Local list of own markers, in the shared map-core marker store ----------
 
-fn store(dir: &Path) -> Result<rusqlite::Connection, String> {
-    let c =
-        rusqlite::Connection::open(dir.join("own-markers.sqlite")).map_err(|e| e.to_string())?;
-    r3akt_map_core::sqlite::ensure_schema(&c).map_err(|e| e.to_string())?;
-    Ok(c)
+/// The open store of the last used directory: the app polls the list.
+static STORE: Mutex<Option<(PathBuf, rusqlite::Connection)>> = Mutex::new(None);
+
+fn with_store<T>(
+    dir: &Path,
+    f: impl FnOnce(&rusqlite::Connection) -> Result<T, r3akt_map_core::sqlite::StoreError>,
+) -> Result<T, String> {
+    let file = dir.join("own-markers.sqlite");
+    let mut store = STORE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // A deleted file stays usable through its open connection, but nothing written there survives.
+    let connection = match store.take() {
+        Some((open, connection)) if open == file && file.exists() => connection,
+        _ => {
+            let c = rusqlite::Connection::open(&file).map_err(|e| e.to_string())?;
+            r3akt_map_core::sqlite::ensure_schema(&c).map_err(|e| e.to_string())?;
+            c
+        }
+    };
+    let result = f(&connection).map_err(|e| e.to_string())?; // after an error, the next call reopens
+    *store = Some((file, connection));
+    Ok(result)
 }
 
 pub(crate) fn save(dir: &Path, record: &MarkerRecord) -> Result<(), String> {
-    r3akt_map_core::sqlite::upsert(&store(dir)?, record).map_err(|e| e.to_string())
+    with_store(dir, |c| r3akt_map_core::sqlite::upsert(c, record))
 }
 
 pub(crate) fn remove(dir: &Path, object_id: &str) -> Result<(), String> {
-    r3akt_map_core::sqlite::delete(&store(dir)?, object_id).map_err(|e| e.to_string())
+    with_store(dir, |c| r3akt_map_core::sqlite::delete(c, object_id))
 }
 
 pub(crate) fn load(dir: &Path, object_id: &str) -> Result<Option<MarkerRecord>, String> {
-    r3akt_map_core::sqlite::get(&store(dir)?, object_id).map_err(|e| e.to_string())
+    with_store(dir, |c| r3akt_map_core::sqlite::get(c, object_id))
 }
 
 pub(crate) fn list(dir: &Path) -> Result<Vec<MarkerRecord>, String> {
-    r3akt_map_core::sqlite::load_all(&store(dir)?).map_err(|e| e.to_string())
+    with_store(dir, r3akt_map_core::sqlite::load_all)
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -618,14 +648,7 @@ mod tests {
             (Change::Delete, "mission.marker.delete"),
         ] {
             let team = r3akt_profile_rch::teams::canonical_team_uid_for_color("BLUE");
-            let bytes = message(
-                change,
-                &rec,
-                "4d8ffce8db31d5f2a063a7906f46d191",
-                team,
-                1_800_000_000_000,
-            )
-            .unwrap();
+            let bytes = message(change, &rec, "4d8ffce8db31d5f2a063a7906f46d191", team).unwrap();
             let fields = r3akt_map_core::msgpack::to_json(&bytes).unwrap();
             assert_eq!(fields.get("11").and_then(|t| t.as_str()), team);
             let commands = decode_commands(&bytes).unwrap();
@@ -637,14 +660,31 @@ mod tests {
             );
         }
         // The create is the same command when rebuilt: its id is fixed per marker.
-        let a = decode_commands(&message(Change::Create, &rec, "s", None, 1).unwrap()).unwrap();
-        let b = decode_commands(&message(Change::Create, &rec, "s", None, 2).unwrap()).unwrap();
+        let command =
+            |c, r: &MarkerRecord| decode_commands(&message(c, r, "s", None).unwrap()).unwrap();
+        let mut later = rec.clone();
+        later.updated_ts_ms += 1;
+        let (a, b) = (
+            command(Change::Create, &rec),
+            command(Change::Create, &later),
+        );
         // Without a team only field 9 is written (RCH only, no REM relay).
         let keys =
-            r3akt_map_core::msgpack::to_json(&message(Change::Delete, &rec, "s", None, 1).unwrap())
+            r3akt_map_core::msgpack::to_json(&message(Change::Delete, &rec, "s", None).unwrap())
                 .unwrap();
         assert_eq!(keys.as_object().unwrap().keys().collect::<Vec<_>>(), ["9"]);
         assert_eq!(a[0].command_id, b[0].command_id);
+        // Moves within one millisecond, or after the clock went back, are different commands.
+        let mut moved = rec.clone();
+        moved.updated_ts_ms = next_update_ms(&rec, rec.updated_ts_ms);
+        let mut again = moved.clone();
+        again.updated_ts_ms = next_update_ms(&moved, moved.updated_ts_ms - 60_000);
+        assert!(rec.updated_ts_ms < moved.updated_ts_ms);
+        assert!(moved.updated_ts_ms < again.updated_ts_ms);
+        assert_ne!(
+            command(Change::Move, &moved)[0].command_id,
+            command(Change::Move, &again)[0].command_id
+        );
     }
 
     #[test]
@@ -705,7 +745,7 @@ mod tests {
 
         // Ordinary markers carry no picture and no field 6.
         let plain = new_record("Bravo-1", Affiliation::Hostile, 45.0, 7.0, true, 1).unwrap();
-        let bytes = message(Change::Create, &plain, "s", team, 1).unwrap();
+        let bytes = message(Change::Create, &plain, "s", team).unwrap();
         assert!(
             r3akt_map_core::msgpack::to_json(&bytes)
                 .unwrap()
@@ -747,6 +787,10 @@ mod tests {
             offset_note(true, 0.0, 500.0),
             "SIMULATED · 500 m at 000° true from aircraft position (operator offset)"
         );
+        for bearing in [359.6, -0.4, 720.0] {
+            assert!(offset_note(false, bearing, 500.0).contains(" 000° "));
+        }
+        assert!(offset_note(false, 359.4, 500.0).contains(" 359° "));
         assert!(offset_position(&fix, 0.0, 0.0).is_err());
         assert!(offset_position(&fix, 0.0, 5_001.0).is_err());
         assert!(offset_position(&fix, f64::NAN, 500.0).is_err());
@@ -801,5 +845,12 @@ mod tests {
         assert!(save_then_share(&dir, &moved, Some(&rec), || Ok(())).is_ok());
         assert_eq!(stored(), moved);
         assert!(new_record("x", Affiliation::Unknown, 91.0, 7.0, false, 1).is_err());
+
+        // A deleted and recreated directory is a new, empty store, not the cached one.
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(list(&dir).unwrap().is_empty());
+        save(&dir, &rec).unwrap();
+        assert!(dir.join("own-markers.sqlite").exists());
     }
 }

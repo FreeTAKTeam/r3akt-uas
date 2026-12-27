@@ -29,7 +29,7 @@ pub fn sample(seq: u32) -> TelemetrySample {
     let lon = CENTER_LON_DEG
         + (east_m / (EARTH_RADIUS_M * CENTER_LAT_DEG.to_radians().cos())).to_degrees();
     // Clockwise orbit seen from above: course is tangent, 90 degrees ahead of the radius.
-    let course = (angle.to_degrees() + 90.0).rem_euclid(360.0);
+    let course = crate::dji::degrees_360(angle.to_degrees() + 90.0);
     let time = START_TIME_S + u64::from(seq);
     TelemetrySample {
         sample_time_s: time,
@@ -54,7 +54,7 @@ pub fn camera(seq: u32) -> CameraPose {
     let angle = 360.0 * f64::from(seq % PERIOD_S) / f64::from(PERIOD_S);
     CameraPose {
         sample_time_ms: (START_TIME_S + u64::from(seq)) * 1000,
-        azimuth_deg: (angle + 180.0).rem_euclid(360.0),
+        azimuth_deg: crate::dji::degrees_360(angle + 180.0),
         elevation_deg: -(ALTITUDE_MSL_M - GROUND_MSL_M).atan2(RADIUS_M).to_degrees(),
         ground_height_m: Some(GROUND_MSL_M),
         ground_height_error_m: 2.0,
