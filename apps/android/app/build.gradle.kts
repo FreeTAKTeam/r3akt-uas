@@ -12,8 +12,8 @@ android {
         applicationId = "org.r3akt.uas"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 2
-        versionName = "0.1.0-alpha.1"
+        versionCode = 3
+        versionName = "0.1.0-alpha.2"
     }
 
     // Release signing from Gradle properties outside the repository; without them the release APK is unsigned.
