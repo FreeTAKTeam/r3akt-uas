@@ -105,8 +105,8 @@ fn record_of(
     };
     Ok(MarkerRecord::create_with_id(
         draft,
-        hex(&id),
-        hex(&id),
+        crate::hex(&id),
+        crate::hex(&id),
         now_ms,
     ))
 }
@@ -619,25 +619,26 @@ pub(crate) fn list(dir: &Path) -> Result<Vec<MarkerRecord>, String> {
 }
 
 /// Applies a received version of a marker to the app's own list, newest change first as for every
-/// replica; `None` deletes it. Returns whether the marker is one of the app's own.
+/// replica; `None` deletes it. Returns `None` when the marker is not one of the app's
+/// own, else whether the change was applied.
 pub(crate) fn change_own(
     dir: &Path,
     object_id: &str,
     received: Option<&MarkerRecord>,
-) -> Result<bool, String> {
+) -> Result<Option<bool>, String> {
     use r3akt_map_core::sqlite::{delete, get, upsert};
     with_store(dir, |c| {
         let Some(own) = get(c, object_id)? else {
-            return Ok(false);
+            return Ok(None);
         };
         match received {
             None => delete(c, object_id)?,
             Some(new) if r3akt_map_core::replica::supersedes(new, Some(&own)) => {
                 upsert(c, &with_received_change(own, new))?;
             }
-            Some(_) => {}
+            Some(_) => return Ok(Some(false)),
         }
-        Ok(true)
+        Ok(Some(true))
     })
 }
 
@@ -660,14 +661,6 @@ fn with_received_change(own: MarkerRecord, new: &MarkerRecord) -> MarkerRecord {
         picture: own.picture,
         ..new.clone()
     }
-}
-
-fn hex(bytes: &[u8]) -> String {
-    use std::fmt::Write;
-    bytes.iter().fold(String::new(), |mut out, b| {
-        let _ = write!(out, "{b:02x}");
-        out
-    })
 }
 
 #[cfg(test)]
@@ -868,7 +861,7 @@ mod tests {
         let id = own.object_destination_hash.clone();
         let stored = || load(&dir, &id).unwrap();
         // Not (yet) one of this app's markers.
-        assert_eq!(change_own(&dir, &id, Some(&own)), Ok(false));
+        assert_eq!(change_own(&dir, &id, Some(&own)), Ok(None));
         assert_eq!(stored(), None);
         save(&dir, &own).unwrap();
 
@@ -876,12 +869,12 @@ mod tests {
         let mut hub = own.clone();
         hub.notes = None;
         hub.touch(1_001);
-        assert_eq!(change_own(&dir, &id, Some(&hub)), Ok(true));
+        assert_eq!(change_own(&dir, &id, Some(&hub)), Ok(Some(true)));
         assert_eq!(stored().unwrap().notes, own.notes);
 
         hub.move_to(Position::new(45.1, 7.1).unwrap(), 2_000);
         hub.name = "Renamed".to_owned();
-        assert_eq!(change_own(&dir, &id, Some(&hub)), Ok(true));
+        assert_eq!(change_own(&dir, &id, Some(&hub)), Ok(Some(true)));
         let got = stored().unwrap();
         assert_eq!(
             (got.lat, got.lon, got.name.as_str()),
@@ -895,9 +888,9 @@ mod tests {
         assert_eq!(OwnMarker::from(&got).stale_at_ms, 2_000 + 86_400_000);
 
         // An older change is ignored; a delete removes the marker.
-        assert_eq!(change_own(&dir, &id, Some(&own)), Ok(true));
+        assert_eq!(change_own(&dir, &id, Some(&own)), Ok(Some(false)));
         assert_eq!(stored(), Some(got));
-        assert_eq!(change_own(&dir, &id, None), Ok(true));
+        assert_eq!(change_own(&dir, &id, None), Ok(Some(true)));
         assert_eq!(stored(), None);
     }
 

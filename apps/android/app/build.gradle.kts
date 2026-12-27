@@ -95,15 +95,11 @@ android {
         jniLibs {
             useLegacyPackaging = true
             keepDebugSymbols += listOf("*/*/libdjivideo.so", "*/*/libSDKRelativeJNI.so", "*/*/libFlyForbid.so",
-                "*/*/libduml_vision_bokeh.so", "*/*/libyuv2.so", "*/*/libGroudStation.so", "*/*/libFRCorkscrew.so",
-                "*/*/libUpgradeVerify.so", "*/*/libFR.so", "*/*/libDJIFlySafeCore.so", "*/*/libdjifs_jni.so",
-                "*/*/libsfjni.so", "*/*/libDJICommonJNI.so", "*/*/libDJICSDKCommon.so", "*/*/libDJIUpgradeCore.so",
-                "*/*/libDJIUpgradeJNI.so", "*/*/libDJIWaypointV2Core.so", "*/*/libAMapSDK_MAP_v6_9_2.so",
-                "*/*/libDJIMOP.so", "*/*/libDJISDKLOGJNI.so")
-            pickFirsts += listOf("lib/*/libstlport_shared.so", "lib/*/libRoadLineRebuildAPI.so",
-                "lib/*/libGNaviUtils.so", "lib/*/libGNaviMapex.so", "lib/*/libGNaviData.so",
-                "lib/*/libGNaviMap.so", "lib/*/libGNaviSearch.so", "lib/*/libDJIFlySafeCore.so",
-                "lib/*/libdjifs_jni.so", "lib/*/libsfjni.so")
+                "*/*/libyuv2.so", "*/*/libGroudStation.so", "*/*/libFRCorkscrew.so", "*/*/libUpgradeVerify.so",
+                "*/*/libFR.so", "*/*/libDJIFlySafeCore.so", "*/*/libdjifs_jni.so", "*/*/libsfjni.so",
+                "*/*/libDJICSDKCommon.so", "*/*/libDJIUpgradeCore.so", "*/*/libDJIUpgradeJNI.so",
+                "*/*/libDJIWaypointV2Core.so", "*/*/libDJIMOP.so", "*/*/libDJISDKLOGJNI.so")
+            pickFirsts += listOf("lib/*/libDJIFlySafeCore.so", "lib/*/libdjifs_jni.so", "lib/*/libsfjni.so")
         }
         resources { excludes += listOf("META-INF/proguard/okhttp3.pro", "META-INF/rxjava.properties") }
     }
@@ -144,4 +140,5 @@ dependencies {
     "dji4NetImplementation"(project(":dji4"))
     testImplementation(libs.junit)
     testImplementation(libs.org.json)
+    testImplementation(libs.robolectric)
 }

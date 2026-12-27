@@ -1085,6 +1085,43 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_video_requests_each_get_their_own_address() {
+        let _serial = lock(&SERIAL);
+        update(|s| {
+            s.hub_connected = true;
+            s.destination_hash = Some("ab".repeat(16));
+            s.object_id = Some("cd".repeat(16));
+            s.team_uid = Some(blue().to_owned());
+        });
+        let (tx, rx) = std::sync::mpsc::channel::<Cmd>();
+        // Takes both requests before the hub answers either, the later one first.
+        let thread = std::thread::spawn(move || {
+            let mut ids = Vec::new();
+            while ids.len() < 2 {
+                let Ok(Cmd::Fields { fields, reply }) = rx.recv() else {
+                    return;
+                };
+                let commands = r3akt_profile_rch::decode_commands(&fields).unwrap();
+                ids.push(commands[0].command_id.clone());
+                reply.send(Ok(())).unwrap();
+            }
+            for id in ids.iter().rev() {
+                crate::video::on_results(&serde_json::json!({
+                    "command_id": id, "status": "result", "result": {"url": format!("rtmp://{id}")},
+                }));
+            }
+        });
+        *lock(&WORKER) = Some(Worker { tx, thread });
+        let ask = || std::thread::spawn(crate::video::video_publish_url);
+        let (a, b) = (ask(), ask());
+        let (a, b) = (a.join().unwrap().unwrap(), b.join().unwrap().unwrap());
+        publish_stop();
+        update(|s| *s = STATUS_STOPPED);
+        assert!(a.starts_with("rtmp://uas-video-publish-") && b.starts_with("rtmp://"));
+        assert_ne!(a, b);
+    }
+
+    #[test]
     fn a_hub_refusal_survives_the_next_fix() {
         let _serial = lock(&SERIAL);
         let fix = sample(AltitudeReference::Msl);

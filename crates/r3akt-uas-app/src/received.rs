@@ -40,14 +40,16 @@ pub struct ReceivedMarker {
 static MARKERS: Mutex<BTreeMap<String, ReceivedMarker>> = Mutex::new(BTreeMap::new());
 
 // What reached the receiver, for the MESH report: packets to any destination, packets and
-// resources for the app, LXMF messages decoded, messages with RCH events, marker events applied.
-static COUNTS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+// resources for the app, LXMF messages decoded, messages with RCH events, marker updates applied,
+// and transport events lost because the receiver fell behind.
+static COUNTS: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
 const ANY: usize = 0;
 const OURS: usize = 1;
 const RESOURCES: usize = 2;
 const DECODED: usize = 3;
 const WITH_EVENTS: usize = 4;
 const APPLIED: usize = 5;
+const MISSED: usize = 6;
 
 fn count(which: usize) {
     COUNTS[which].fetch_add(1, Ordering::Relaxed);
@@ -59,14 +61,15 @@ fn count(which: usize) {
 pub fn received_report() -> String {
     let n = |i: usize| COUNTS[i].load(Ordering::Relaxed);
     format!(
-        "received: packets {} (tried as LXMF {}), resources {}, LXMF decoded {}, with RCH events {}, marker events applied {}, markers shown {}",
+        "received: packets {} (tried as LXMF {}), resources {}, LXMF decoded {}, with RCH events {}, marker updates applied {}, markers shown {}, missed {}",
         n(ANY),
         n(OURS),
         n(RESOURCES),
         n(DECODED),
         n(WITH_EVENTS),
         n(APPLIED),
-        lock().len()
+        lock().len(),
+        n(MISSED)
     )
 }
 
@@ -114,7 +117,9 @@ pub(crate) fn spawn(transport: &Arc<Transport>, address: AddressHash) {
                     count(OURS);
                     receive(destination, event.data.as_slice(), mode, now_ms());
                 }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                    COUNTS[MISSED].fetch_add(n, Ordering::Relaxed);
+                }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
             }
         }
@@ -135,7 +140,9 @@ pub(crate) fn spawn(transport: &Arc<Transport>, address: AddressHash) {
                         );
                     }
                 }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                    COUNTS[MISSED].fetch_add(n, Ordering::Relaxed);
+                }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
             }
         }
@@ -151,7 +158,7 @@ fn receive(destination: [u8; 16], payload: &[u8], mode: InboundPayloadMode, now:
         return;
     }
     count(DECODED);
-    let sender = hex(&message.source);
+    let sender = crate::hex(&message.source);
     // The decoded fields as JSON, as the shared `sensor_frame::decode_json` reads them.
     let Some(serde_json::Value::Object(mut fields)) = message
         .fields
@@ -213,8 +220,8 @@ fn apply(events: serde_json::Value, sender: &str, now: i64, own: Option<&Path>) 
             .collect(),
         one => serde_json::from_value(one).into_iter().collect(),
     };
-    let is_own = |id: &str, record: Option<&MarkerRecord>| {
-        own.is_some_and(|dir| crate::markers::change_own(dir, id, record).unwrap_or(false))
+    let change_own = |id: &str, record: Option<&MarkerRecord>| {
+        own.and_then(|dir| crate::markers::change_own(dir, id, record).unwrap_or(None))
     };
     let mut markers = lock();
     for event in events {
@@ -224,7 +231,7 @@ fn apply(events: serde_json::Value, sender: &str, now: i64, own: Option<&Path>) 
             .map_or_else(|| sender.to_owned(), |s| s.rns_identity.clone());
         if event.event_type == DELETE_EVENT {
             if let Ok(id) = replica_id(&event.payload) {
-                is_own(&id, None);
+                change_own(&id, None);
                 markers.remove(&id);
             }
         } else if UPSERT_EVENTS.contains(&event.event_type.as_str())
@@ -232,11 +239,14 @@ fn apply(events: serde_json::Value, sender: &str, now: i64, own: Option<&Path>) 
             && let Ok(record) = from_api_value(&event.payload, id.clone())
         {
             let existing = markers.get(&id).map(|m| record_of(&m.marker));
-            count(APPLIED);
-            if is_own(&id, Some(&record)) {
+            if let Some(applied) = change_own(&id, Some(&record)) {
+                if applied {
+                    count(APPLIED);
+                }
                 continue;
             }
             if supersedes(&record, existing.as_ref()) {
+                count(APPLIED);
                 markers.insert(
                     id,
                     ReceivedMarker {
@@ -279,10 +289,6 @@ fn record_of(marker: &OwnMarker) -> MarkerRecord {
     }
 }
 
-pub(crate) fn hex(bytes: &[u8]) -> String {
-    AddressHash::new_from_slice(bytes).to_hex_string()
-}
-
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -316,6 +322,8 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         lock().clear();
+        let applied = || COUNTS[APPLIED].load(Ordering::Relaxed);
+        let before = applied();
         apply(
             json!([event(
                 "mission.marker.created",
@@ -339,6 +347,7 @@ mod tests {
             2,
             None,
         );
+        assert_eq!(applied(), before + 1, "an ignored update is not counted");
         assert!((received_markers()[0].marker.lat - 43.9).abs() < 1e-9);
         apply(
             event(
@@ -410,8 +419,12 @@ mod tests {
         crate::markers::save(&dir, &record).unwrap();
         let moved = event("mission.marker.updated", "2026-11-15T14:05:00Z", 44.0);
         let lat = || crate::markers::load(&dir, id).unwrap().map(|m| m.lat);
-        apply(moved, "peer", 1, Some(&dir));
+        let applied = || COUNTS[APPLIED].load(Ordering::Relaxed);
+        let before = applied();
+        apply(moved.clone(), "peer", 1, Some(&dir));
         assert_eq!(lat(), Some(44.0));
+        apply(moved, "peer", 1, Some(&dir));
+        assert_eq!(applied(), before + 1, "an ignored duplicate is not counted");
         // As REM sends it: the shared encoder, straight from the REM user's own identity.
         let mut by_rem = record.clone();
         by_rem.lat = 44.5;
