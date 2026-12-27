@@ -29,21 +29,26 @@ class HudButton(
     enum class Tone { NORMAL, GO, CAUTION }
 
     var icon = icon
-        set(value) { field = value; invalidate() }
+        set(value) { if (field == value) return; field = value; invalidate() }
     var label = label
-        set(value) { field = value; invalidate() }
+        set(value) { if (field == value) return; field = value; invalidate() }
     var tone = Tone.NORMAL
-        set(value) { field = value; invalidate() }
+        set(value) { if (field == value) return; field = value; invalidate() }
     /** Shutter only: red disc in video mode, red square while recording. */
     var video = false
-        set(value) { field = value; invalidate() }
+        set(value) { if (field == value) return; field = value; invalidate() }
     var recording = false
-        set(value) { field = value; invalidate() }
+        set(value) { if (field == value) return; field = value; invalidate() }
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val path = Path()
     private val matrix = Matrix()
     private val box = RectF()
+    private var dash: DashPathEffect? = null
+    private var dashUnit = 0f
+
+    private fun dash(k: Float): DashPathEffect =
+        dash?.takeIf { dashUnit == k } ?: DashPathEffect(floatArrayOf(4 * k, 3 * k), 0f).also { dash = it; dashUnit = k }
 
     init {
         isClickable = true
@@ -52,12 +57,7 @@ class HudButton(
 
     override fun getAccessibilityClassName(): CharSequence = Button::class.java.name
 
-    override fun setEnabled(enabled: Boolean) {
-        super.setEnabled(enabled)
-        invalidate()
-    }
-
-    // Redraws on press and release, so a tap shows at once (inverted while held).
+    // Redraws on press, release and enable/disable, so a tap shows at once (inverted while held).
     override fun drawableStateChanged() {
         super.drawableStateChanged()
         invalidate()
@@ -118,7 +118,7 @@ class HudButton(
             paint.style = Paint.Style.STROKE
             paint.strokeWidth = 1.5f * k
             paint.color = frameColor
-            if (dim) paint.pathEffect = DashPathEffect(floatArrayOf(4 * k, 3 * k), 0f)
+            if (dim) paint.pathEffect = dash(k)
             canvas.drawRoundRect(box, 3 * k, 3 * k, paint)
             paint.pathEffect = null
         }
@@ -158,17 +158,58 @@ class HudButton(
     }
 }
 
+/**
+ * The decision behind [HudSlider]: only the finger that went down on the knob moves it, and it
+ * confirms only when released at the far end. Positions are 0 (start) to 1 (far end).
+ */
+internal class SlideGesture {
+    var position = 0f
+        private set
+    private var pointer: Int? = null
+
+    fun start(id: Int, onKnob: Boolean) {
+        reset()
+        if (onKnob) pointer = id
+    }
+
+    fun move(id: Int, at: Float) {
+        if (id == pointer) position = at.coerceIn(0f, 1f)
+    }
+
+    /** True when this release confirms; the knob goes back to the start either way. */
+    fun end(id: Int, at: Float): Boolean {
+        val done = id == pointer && position >= CONFIRM_AT && at >= CONFIRM_AT
+        reset()
+        return done
+    }
+
+    /** Aborts: nothing confirms until a new [start]. */
+    fun reset() {
+        position = 0f
+        pointer = null
+    }
+
+    private companion object {
+        const val CONFIRM_AT = 0.95f
+    }
+}
+
 /** Slide-to-confirm for flight actions: a tap does nothing; dragging the knob to the far end confirms. */
 class HudSlider(context: Context, private val unit: () -> Float, private val font: Typeface) : View(context) {
     var label = ""
-        set(value) { field = value; contentDescription = value; invalidate() }
+        set(value) {
+            if (field == value) return
+            field = value
+            contentDescription = value
+            // Another action: a slide begun for the old one must not confirm this one.
+            abort()
+        }
     var onConfirm: () -> Unit = {}
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val path = Path()
     private val box = RectF()
-    private var slide = 0f
-    private var dragging = false
+    private val gesture = SlideGesture()
 
     init {
         isClickable = true
@@ -179,6 +220,7 @@ class HudSlider(context: Context, private val unit: () -> Float, private val fon
 
     // TalkBack and keyboard activation; touch never gets here because onTouchEvent does not call super.
     override fun performClick(): Boolean {
+        if (!isEnabled) return false
         super.performClick()
         onConfirm()
         return true
@@ -186,18 +228,39 @@ class HudSlider(context: Context, private val unit: () -> Float, private val fon
 
     @SuppressLint("ClickableViewAccessibility") // a touch must slide, never click
     override fun onTouchEvent(e: MotionEvent): Boolean {
+        if (!isEnabled) return true
+        val id = e.getPointerId(0)
+        val at = (e.x - height / 2f) / (width - height)
         when (e.actionMasked) {
-            MotionEvent.ACTION_DOWN -> dragging = e.x <= height
-            MotionEvent.ACTION_MOVE -> if (dragging) slide = ((e.x - height / 2f) / (width - height)).coerceIn(0f, 1f)
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                val done = dragging && e.actionMasked == MotionEvent.ACTION_UP && slide >= 0.95f
-                dragging = false
-                slide = 0f
-                if (done) onConfirm()
-            }
+            MotionEvent.ACTION_DOWN -> gesture.start(id, onKnob = e.x <= height)
+            MotionEvent.ACTION_MOVE -> gesture.move(id, at)
+            MotionEvent.ACTION_UP -> if (gesture.end(id, at)) onConfirm()
+            // Cancelled, or a second finger went down or up: start over.
+            else -> gesture.reset()
         }
         invalidate()
         return true
+    }
+
+    private fun abort() {
+        gesture.reset()
+        invalidate()
+    }
+
+    override fun setEnabled(enabled: Boolean) {
+        super.setEnabled(enabled)
+        if (!enabled) abort()
+    }
+
+    // The slider, a parent or the window was shown or hidden.
+    override fun onVisibilityAggregated(isVisible: Boolean) {
+        super.onVisibilityAggregated(isVisible)
+        abort()
+    }
+
+    override fun onDetachedFromWindow() {
+        abort()
+        super.onDetachedFromWindow()
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -226,7 +289,7 @@ class HudSlider(context: Context, private val unit: () -> Float, private val fon
 
         val pad = 4.5f * k
         val side = h - 2 * pad
-        val left = pad + slide * (w - h)
+        val left = pad + gesture.position * (w - h)
         paint.reset()
         paint.isAntiAlias = true
         paint.color = Hud.GREEN
