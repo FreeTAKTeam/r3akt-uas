@@ -10,6 +10,7 @@ Status: **specified**; C-RCH-5 (RCH #343, merged as `577e4667`) and C-REM-4 (REM
 | C-RCH-2 | Accept, validate and store `uas` on the receive and storage paths using the shared `r3akt-map-core` types (G-01), within existing payload bounds. | Round-trip fixtures; oversized/invalid `uas` rejected without losing the standard telemetry. |
 | C-RCH-3 | Map UAS events and video references through `r3akt-profile-rch` (G-02); resolve playback through current authorization; never store credentials in shared metadata. | Authorized/denied/revoked playback tests; metadata scan for secrets. |
 | C-RCH-5 | Picture marker (G-25, [contract](picture-marker.md)): `picture` catalog entry and record field, the field-6 encoder, thumbnail storage and team relay, `mission.marker.picture.upload` (hub only) and `.get` (requester only). | Round-trip fixtures; relay carries field 6; upload never relayed; get answers ok/pending/unavailable/unauthorized. |
+| C-RCH-6 | Let every team client stream without a grant, with an operator's revoke per person or device (`mission.video.publish`). | RCH tests: a team phone gets an address; a revoked one is refused and its live video ends. |
 | C-RCH-4 | Treat the UAS aircraft as one canonical independent object (R3S origin), never the app identity's own position. | Recipient-side map evidence: one aircraft, correct position, no duplicate. |
 
 ## REM

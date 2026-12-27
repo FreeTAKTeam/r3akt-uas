@@ -173,7 +173,7 @@ pub(crate) fn upload_message(
     encode(command, None, Some(&capture.reduced))
 }
 
-fn encode(
+pub(crate) fn encode(
     command: MissionCommandEnvelope,
     team: Option<&str>,
     jpeg: Option<&[u8]>,
@@ -240,7 +240,7 @@ fn refused(reason: impl Into<String>) -> PublishError {
     }
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))

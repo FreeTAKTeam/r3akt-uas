@@ -28,6 +28,9 @@ interface AircraftSource {
     /** Runs a local flight action now; `onResult(null)` = accepted, otherwise the error text. May call back on any thread. */
     fun perform(action: FlightAction, onResult: (String?) -> Unit) = onResult("Not available")
 
+    /** Streams the live video to [url], which may hold a key: never log it. [onResult] as in [perform]. */
+    fun startStream(url: String, onResult: (String?) -> Unit) = onResult("Not available")
+
     /** An extra button in the session log as (label, action on the cockpit activity), or null for none. */
     fun logAction(): Pair<String, (android.app.Activity) -> Unit>? = null
 

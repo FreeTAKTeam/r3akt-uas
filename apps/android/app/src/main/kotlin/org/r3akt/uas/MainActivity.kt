@@ -77,8 +77,9 @@ class MainActivity : Activity() {
                     SessionLog.onAction(action, error)
                     if (error != null && !isDestroyed) {
                         val title = "${action.name.replace('_', ' ')} REJECTED · NOT RETRIED"
-                        lastRejection = "$title\nDJI: $error"
-                        hud.alert = title to "DJI: $error"
+                        val why = if (error.startsWith("Hub: ")) error else "DJI: $error"
+                        lastRejection = "$title\n$why"
+                        hud.alert = title to why
                     }
                 }
             }

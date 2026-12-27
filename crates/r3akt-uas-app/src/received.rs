@@ -158,6 +158,7 @@ fn receive(destination: [u8; 16], payload: &[u8], mode: InboundPayloadMode, now:
         return;
     };
     if let Some(results) = fields.get(FIELD_RESULTS.to_string()) {
+        crate::video::on_results(results);
         for refusal in refusals(results.clone()) {
             crate::publish::report_error(refusal);
         }
@@ -265,7 +266,7 @@ fn record_of(marker: &OwnMarker) -> MarkerRecord {
     }
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     AddressHash::new_from_slice(bytes).to_hex_string()
 }
 

@@ -117,6 +117,8 @@ pub enum PublishError {
     Config { reason: String },
     #[error("marker not placed: {reason}")]
     Marker { reason: String },
+    #[error("{reason}")]
+    Video { reason: String },
 }
 
 enum Cmd {
@@ -129,6 +131,11 @@ enum Cmd {
     Picture {
         record: Box<MarkerRecord>,
         capture: Box<markers::PictureCapture>,
+        reply: std::sync::mpsc::Sender<Result<(), String>>,
+    },
+    /// A command sent once, now: its sender waits for the hub's answer.
+    Fields {
+        fields: Vec<u8>,
         reply: std::sync::mpsc::Sender<Result<(), String>>,
     },
     ResendLast,
@@ -330,6 +337,11 @@ pub(crate) fn submit_picture(
         capture: Box::new(capture),
         reply,
     })
+}
+
+/// Sends encoded fields to the hub once; nothing is queued.
+pub(crate) fn submit_fields(fields: Vec<u8>) -> Result<(), String> {
+    submit(|reply| Cmd::Fields { fields, reply })
 }
 
 fn submit(
@@ -584,6 +596,9 @@ fn run(
                     );
                     update_pending(&outbox);
                     let _ = reply.send(result);
+                }
+                Ok(Cmd::Fields { fields, reply }) => {
+                    let _ = reply.send(send(&fields));
                 }
                 Ok(Cmd::Stop) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
                 Err(RecvTimeoutError::Timeout) => break,

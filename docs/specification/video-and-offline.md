@@ -17,6 +17,8 @@ Status: **specified, not implemented.** Source: [PLAN.md](../goals/bootstrap/PLA
 | **UAS-VID-011** | R3S's post-admission revocation limitation (the pinned LXMF daemon cannot cancel a retry it already admitted) is an upstream qualification gate before operational release. |
 | **UAS-VID-012** | Telemetry and video fail independently: losing one does not stop the other. |
 
+Streaming needs no key or address from the pilot: STREAM asks the hub with `mission.video.publish`, and RCH answers this app only with an RTMP address of its own (UAS-VID-010). Being in a team is enough, until a hub operator revokes the client. A URL on SETTINGS → VIDEO SERVER replaces the hub's, for another server.
+
 Local application storage (UAS-VID-009):
 
 - `files/sessions/`: the session record. No shared store holds cockpit events; bounded by `SessionLog` (newest sessions, size per session).
