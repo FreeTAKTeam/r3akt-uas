@@ -714,7 +714,7 @@ fn deposited(
 fn any_pending(outbox: &LocalPropagation) -> bool {
     outbox
         .status(now_s())
-        .map_or(true, |all| show_pending(&all) > 0)
+        .map_or(true, |all| show_pending(outbox, &all) > 0)
 }
 
 /// When to admit the next message about one marker. The outbox delivers by (admission second,
@@ -812,7 +812,7 @@ fn recover_oldest_marker(runtime: &tokio::runtime::Runtime, outbox: &LocalPropag
     let Ok(all) = outbox.status(now) else {
         return true;
     };
-    let pending = show_pending(&all);
+    let pending = show_pending(outbox, &all);
     let oldest = all.into_iter().find(|s| !s.state.terminal());
     if let Some(status) = oldest.filter(|s| s.next_attempt_at <= now) {
         let limits = PropagationRouteLimits {
@@ -834,7 +834,13 @@ fn recover_oldest_marker(runtime: &tokio::runtime::Runtime, outbox: &LocalPropag
     pending > 0
 }
 
-fn show_pending(all: &[lxmf_propagation::Status]) -> u32 {
+/// Shows how many of `all` are left to deliver, and acknowledges the finished ones: the outbox
+/// deletes only acknowledged rows (7 days after admission) and refuses deposits at 8192 rows.
+fn show_pending(outbox: &LocalPropagation, all: &[lxmf_propagation::Status]) -> u32 {
+    for finished in all.iter().filter(|s| s.state.terminal()) {
+        // On an error the row is still listed by the next status, and tried again.
+        let _ = outbox.acknowledge_status(&finished.transient_id);
+    }
     let pending =
         u32::try_from(all.iter().filter(|s| !s.state.terminal()).count()).unwrap_or(u32::MAX);
     update(|s| s.markers_pending = pending);
@@ -1181,7 +1187,8 @@ mod tests {
     }
 
     #[test]
-    fn changes_to_one_marker_in_one_second_stay_in_order() {
+    fn changes_to_one_marker_stay_in_order_and_finished_ones_are_purged() {
+        let _serial = lock(&SERIAL);
         let dir = temp_dir("order");
         let hub = Hub::new();
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -1222,6 +1229,27 @@ mod tests {
             assert!(pending[0].admitted_at < pending[1].admitted_at);
             assert_eq!(pending[1].next_attempt_at, 0, "eligible at once");
         }
+
+        // Finished rows (here the superseded moves) go with the first deposit after the retention.
+        let rec = marker("Bravo-1");
+        let key = markers::replacement_key(&rec);
+        deposit(Change::Create, &rec);
+        deposit(Change::Move, &rec);
+        deposit(Change::Delete, &rec);
+        let rows = || outbox.application_messages(&key).unwrap().len();
+        assert!(any_pending(&outbox));
+        assert_eq!(rows(), 3, "kept during the retention");
+        let fields = markers::message(Change::Create, &marker("Later-1"), &source, None).unwrap();
+        let later = prepare(&runtime, &outbox, &source, &hub.hash, "later", &fields).unwrap();
+        let after = now_s() + StoreLimits::default().retention_secs + 60;
+        outbox
+            .deposit_own(later, MessageKind::Application, after, None)
+            .unwrap();
+        assert_eq!(
+            rows(),
+            2,
+            "the finished move is gone, the undelivered rows are not"
+        );
     }
 
     #[test]
