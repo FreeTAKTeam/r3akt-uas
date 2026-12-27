@@ -10,6 +10,7 @@ import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import org.r3akt.uas.Contact
 import org.r3akt.uas.BuildConfig
 import org.r3akt.uas.SetupItem
 import org.r3akt.uas.SetupState
@@ -62,7 +63,7 @@ class SetupScreen(private val activity: Activity, close: () -> Unit) : ScreenPag
         })
     }
 
-    override fun update(state: HudState) {
+    override fun update(state: HudState, contacts: List<Contact>?) {
         // The DJI source polls at 10 Hz; the checklist needs no more than once a second.
         val now = SystemClock.elapsedRealtime()
         if (now - checkedAt < 1000) return

@@ -102,14 +102,14 @@ class RadarScreen(private val activity: Activity, close: () -> Unit) : ScreenPag
         styleRange()
     }
 
-    override fun update(state: HudState) {
+    override fun update(state: HudState, contacts: List<Contact>?) {
         this.state = state
         now = System.currentTimeMillis()
-        contacts = runCatching { Variant.source.contacts() }.getOrDefault(emptyList())
+        this.contacts = contacts.orEmpty()
         val lat = state.latitudeDeg
         val lon = state.longitudeDeg
         // UAS-RAD-008: without the aircraft's own position nothing is placed.
-        placed = if (lat == null || lon == null) emptyList() else contacts.map { c ->
+        placed = if (lat == null || lon == null) emptyList() else this.contacts.map { c ->
             val r = FloatArray(2)
             Location.distanceBetween(lat, lon, c.lat, c.lon, r)
             Placed(c, r[0].toDouble(), RadarLogic.normalize(r[1].toDouble()))

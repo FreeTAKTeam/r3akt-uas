@@ -198,23 +198,19 @@ object Dji4Source : AircraftSource {
 
     /** The current DJI state as a publishable fix, or `null`: the rules are Rust's `dji_sample`.
      *  None while DJI's simulator runs or may run: `dji_sample` can only mark a fix real. */
-    fun fix(): TelemetrySample? {
+    fun fix(): Pair<TelemetrySample, () -> CameraPose?>? {
         val d = Dji4Sdk.state()
         if (d.simulated != false) return null
         val pose = d.pose ?: return null
         val at = d.receivedAtMs ?: return null
-        return djiSample(
+        val fix = djiSample(
             pose,
             d.gpsLevel?.toUByte(),
             d.batteryPercent?.toDouble(),
             at.toULong(),
             System.currentTimeMillis().toULong(),
-        )
-    }
-
-    /** Where the camera aims for [fix], or `null` without heading or gimbal angles: the rules are Rust's `dji_camera_pose`. */
-    fun cameraPose(fix: TelemetrySample): CameraPose? {
-        val d = Dji4Sdk.state()
-        return djiCameraPose(fix, d.pose?.headingDeg, d.gimbalYawRelativeDeg, d.gimbalPitchDeg)
+        ) ?: return null
+        // Where the camera aimed at this fix, or `null` without heading or gimbal angles: the rules are Rust's `dji_camera_pose`.
+        return fix to { djiCameraPose(fix, pose.headingDeg, d.gimbalYawRelativeDeg, d.gimbalPitchDeg) }
     }
 }

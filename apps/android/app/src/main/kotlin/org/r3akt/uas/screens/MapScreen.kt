@@ -61,7 +61,7 @@ class MapScreen(activity: Activity, close: () -> Unit) : ScreenPage {
             .apply { bottomMargin = dp(12) })
     }
 
-    override fun update(state: HudState) = map.update(state)
+    override fun update(state: HudState, contacts: List<Contact>?) = map.update(state, contacts)
 }
 
 private class MapView(context: Context, private val mono: Typeface) : View(context) {
@@ -90,11 +90,10 @@ private class MapView(context: Context, private val mono: Typeface) : View(conte
     private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = mono; setShadowLayer(2 * d, 0f, 0f, Hud.HALO) }
     private val path = Path()
 
-    fun update(st: HudState) {
+    fun update(st: HudState, tickContacts: List<Contact>?) {
         state = st
-        val r = runCatching { Variant.source.contacts() }
-        contacts = r.getOrDefault(emptyList())
-        contactsFailed = r.isFailure
+        contacts = tickContacts.orEmpty()
+        contactsFailed = tickContacts == null
         if (following) aircraft()?.let { centre = it }
         // Never the phone's location: without the aircraft, start on a contact or show nothing.
         if (centre == null) centre = contacts.firstOrNull()?.let { LatLon(it.lat, it.lon) }

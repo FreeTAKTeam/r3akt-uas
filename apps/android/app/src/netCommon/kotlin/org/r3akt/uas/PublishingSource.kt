@@ -36,14 +36,13 @@ import kotlin.concurrent.thread
  * The app reports "sent", never "accepted"; a refusal the hub sends back shows on the MESH status.
  *
  * @param fix the source's current fix, or `null` when it has none; offered on every cockpit poll,
- *   and the Rust publisher decides what is sent (UAS-VID-005).
- * @param cameraPose the camera pose for that fix, or `null` when the source cannot give a camera point.
+ *   and the Rust publisher decides what is sent (UAS-VID-005). With it comes the camera pose read
+ *   together with that fix, or `null` when there is none.
  */
 class PublishingSource(
     private val inner: AircraftSource,
     private val storeName: String,
-    private val fix: (seq: UInt) -> TelemetrySample?,
-    private val cameraPose: ((seq: UInt, fix: TelemetrySample) -> CameraPose?)?,
+    private val fix: (seq: UInt) -> Pair<TelemetrySample, () -> CameraPose?>?,
 ) : AircraftSource by inner {
     override val name = "${inner.name}, RCH publish test build"
 
@@ -51,8 +50,7 @@ class PublishingSource(
     @Volatile private var publishing = false
     @Volatile private var stoppedByPause = false
     @Volatile private var startError: String? = null
-    @Volatile private var lastSeq = 0u
-    @Volatile private var lastFix: TelemetrySample? = null
+    @Volatile private var lastFix: Pair<TelemetrySample, () -> CameraPose?>? = null
     /** The app's own markers as last read from its store, for the radar and the map. */
     @Volatile private var markerCache: List<OwnMarker> = emptyList()
     // Start and stop run here, in order: stop can block for one send's path wait (POST F1).
@@ -90,7 +88,7 @@ class PublishingSource(
 
     // Markers are stored by the publisher, so placing one needs publishing on.
     override fun aimAction(): (Activity, HudView) -> Unit = { activity, hud ->
-        if (publishing) AimMarkerPanel(activity, hud, worker, cameraPose?.let { { pose(it) } }).show()
+        if (publishing) AimMarkerPanel(activity, hud, worker, { lastFix?.second?.invoke() }).show()
         else hud.alert = "NO MARKER · PUBLISHING OFF" to "Open MESH, tap START PUBLISH"
     }
 
@@ -127,10 +125,6 @@ class PublishingSource(
             )
         }
     }
-
-    // The pose that belongs to the last offered fix, stamped with that fix's time.
-    private fun pose(provider: (UInt, TelemetrySample) -> CameraPose?): CameraPose? =
-        lastFix?.let { provider(lastSeq, it) }
 
     private fun startPublishing() {
         publishing = true
@@ -187,9 +181,8 @@ class PublishingSource(
             runCatching { publishSetAnnounceInterval(it.toULong()) }
         }
         fix(seq)?.let {
-            lastSeq = seq
             lastFix = it
-            publishOfferFix(it)
+            publishOfferFix(it.first)
         }
         // The store is read on the worker, like every other marker call.
         worker.execute { markerCache = runCatching { markerList() }.getOrDefault(markerCache) }

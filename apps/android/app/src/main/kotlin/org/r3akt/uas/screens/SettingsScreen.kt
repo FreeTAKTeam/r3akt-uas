@@ -12,6 +12,7 @@ import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import org.r3akt.uas.Contact
 import org.r3akt.uas.BuildConfig
 import org.r3akt.uas.Prefs
 import org.r3akt.uas.StreamQuality
@@ -242,7 +243,7 @@ class SettingsScreen(private val activity: Activity, close: () -> Unit) : Screen
         setOnClickListener { onClick() }
     }
 
-    override fun update(state: HudState) {
+    override fun update(state: HudState, contacts: List<Contact>?) {
         // The identity hash appears with the first publish; once a second is enough to pick it up.
         val now = SystemClock.elapsedRealtime()
         if (now - checkedAt < 1000) return

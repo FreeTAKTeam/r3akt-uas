@@ -9,6 +9,5 @@ object Variant {
         inner = Dji4Source,
         storeName = "publish-dji4",
         fix = { Dji4Source.fix() },
-        cameraPose = { _, fix -> Dji4Source.cameraPose(fix) },
     )
 }
