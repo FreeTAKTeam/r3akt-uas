@@ -33,7 +33,7 @@ impl Affiliation {
     }
 }
 
-/// The app's last **sent** state of one of its markers, never the hub's state.
+/// One of the app's markers: its last change here, or a newer one received from anyone ([`change_own`]).
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct OwnMarker {
     pub object_id: String,
@@ -42,9 +42,10 @@ pub struct OwnMarker {
     pub lat: f64,
     pub lon: f64,
     pub notes: Option<String>,
-    /// When the record last changed, epoch milliseconds (shared `updated_ts_ms`). This app
-    /// only creates and moves markers, so it is also when the position was set.
+    /// When the record last changed, epoch milliseconds (shared `updated_ts_ms`).
     pub updated_ms: i64,
+    /// When the marker goes stale and leaves the maps, epoch milliseconds (shared `stale_at_ms`).
+    pub stale_at_ms: i64,
 }
 
 impl From<&MarkerRecord> for OwnMarker {
@@ -57,6 +58,7 @@ impl From<&MarkerRecord> for OwnMarker {
             lon: r.lon,
             notes: r.notes.clone(),
             updated_ms: r.updated_ts_ms,
+            stale_at_ms: r.stale_at_ms(),
         }
     }
 }
@@ -560,7 +562,7 @@ pub fn marker_delete(object_id: &str) -> Result<(), PublishError> {
     remove(&dir, object_id).map_err(refused)
 }
 
-/// The app's markers in their last sent state (never the hub's state); none before the first publish.
+/// The app's markers, with newer changes received from others applied; none before the first publish.
 ///
 /// # Errors
 /// The local store cannot be read.
@@ -614,6 +616,50 @@ pub(crate) fn load(dir: &Path, object_id: &str) -> Result<Option<MarkerRecord>, 
 
 pub(crate) fn list(dir: &Path) -> Result<Vec<MarkerRecord>, String> {
     with_store(dir, r3akt_map_core::sqlite::load_all)
+}
+
+/// Applies a received version of a marker to the app's own list, newest change first as for every
+/// replica; `None` deletes it. Returns whether the marker is one of the app's own.
+pub(crate) fn change_own(
+    dir: &Path,
+    object_id: &str,
+    received: Option<&MarkerRecord>,
+) -> Result<bool, String> {
+    use r3akt_map_core::sqlite::{delete, get, upsert};
+    with_store(dir, |c| {
+        let Some(own) = get(c, object_id)? else {
+            return Ok(false);
+        };
+        match received {
+            None => delete(c, object_id)?,
+            Some(new) if r3akt_map_core::replica::supersedes(new, Some(&own)) => {
+                upsert(c, &with_received_change(own, new))?;
+            }
+            Some(_) => {}
+        }
+        Ok(true)
+    })
+}
+
+/// The notes say how this app got the position, so they hold only until someone else changes it.
+fn with_received_change(own: MarkerRecord, new: &MarkerRecord) -> MarkerRecord {
+    let moved = (own.lat, own.lon) != (new.lat, new.lon);
+    let simulated = own
+        .notes
+        .as_deref()
+        .is_some_and(|n| n.starts_with("SIMULATED"));
+    MarkerRecord {
+        local_id: own.local_id,
+        origin_rch: own.origin_rch,
+        notes: if moved {
+            let prefix = if simulated { "SIMULATED · " } else { "" };
+            Some(format!("{prefix}position changed by another user"))
+        } else {
+            own.notes
+        },
+        picture: own.picture,
+        ..new.clone()
+    }
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -811,6 +857,48 @@ mod tests {
         );
         let err = fresh(&fix, t + MAX_FIX_AGE_S + 1).unwrap_err();
         assert!(matches!(err, PublishError::Marker { reason } if reason.contains("6 s old")));
+    }
+
+    #[test]
+    fn newer_received_changes_reach_the_own_list() {
+        let dir = std::env::temp_dir().join(format!("r3akt-uas-hub-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let own = new_record("Alpha-9", Affiliation::Friendly, 45.0, 7.0, true, 1_000).unwrap();
+        let id = own.object_destination_hash.clone();
+        let stored = || load(&dir, &id).unwrap();
+        // Not (yet) one of this app's markers.
+        assert_eq!(change_own(&dir, &id, Some(&own)), Ok(false));
+        assert_eq!(stored(), None);
+        save(&dir, &own).unwrap();
+
+        // The hub's copy of the create, with its own time and notes, changes no position or note.
+        let mut hub = own.clone();
+        hub.notes = None;
+        hub.touch(1_001);
+        assert_eq!(change_own(&dir, &id, Some(&hub)), Ok(true));
+        assert_eq!(stored().unwrap().notes, own.notes);
+
+        hub.move_to(Position::new(45.1, 7.1).unwrap(), 2_000);
+        hub.name = "Renamed".to_owned();
+        assert_eq!(change_own(&dir, &id, Some(&hub)), Ok(true));
+        let got = stored().unwrap();
+        assert_eq!(
+            (got.lat, got.lon, got.name.as_str()),
+            (45.1, 7.1, "Renamed")
+        );
+        assert_eq!(
+            got.notes.as_deref(),
+            Some("SIMULATED · position changed by another user")
+        );
+        // One day after the last change, by the shared rule.
+        assert_eq!(OwnMarker::from(&got).stale_at_ms, 2_000 + 86_400_000);
+
+        // An older change is ignored; a delete removes the marker.
+        assert_eq!(change_own(&dir, &id, Some(&own)), Ok(true));
+        assert_eq!(stored(), Some(got));
+        assert_eq!(change_own(&dir, &id, None), Ok(true));
+        assert_eq!(stored(), None);
     }
 
     #[test]

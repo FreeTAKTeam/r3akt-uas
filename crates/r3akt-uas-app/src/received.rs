@@ -1,9 +1,11 @@
 //! Messages addressed to the app (UAS-PRD-013), received the way REM receives them: the shared
 //! transport's received-data and resource events, `lxmf-core`'s inbound decode, and the shared
-//! RCH event envelope and map replica rules. Only team marker replicas are kept, for the radar
-//! and the map; everything else is ignored. Nothing here reaches the DJI interface (UAS-PRD-012).
+//! RCH event envelope and map replica rules. Only marker replicas are kept, for the radar and the
+//! map: the team's here, and changes to this app's own, from anyone, in its store. Everything else is
+//! ignored. Nothing here reaches the DJI interface (UAS-PRD-012).
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -167,7 +169,7 @@ fn receive(destination: [u8; 16], payload: &[u8], mode: InboundPayloadMode, now:
         return;
     };
     count(WITH_EVENTS);
-    apply(events, &sender, now);
+    apply(events, &sender, now, crate::publish::store_dir().as_deref());
 }
 
 /// The hub's refusals of this app's commands (marker changes, picture uploads) in a
@@ -201,14 +203,18 @@ fn refusals(results: serde_json::Value) -> Vec<String> {
         .collect()
 }
 
-/// Applies the `mission.marker.*` events in a `FIELD_EVENT` value (one envelope or a list).
-fn apply(events: serde_json::Value, sender: &str, now: i64) {
+/// Applies the `mission.marker.*` events in a `FIELD_EVENT` value (one envelope or a list). `own`
+/// is the store of this app's markers, which anyone may change as they may any other marker.
+fn apply(events: serde_json::Value, sender: &str, now: i64, own: Option<&Path>) {
     let events: Vec<EventEnvelope> = match events {
         serde_json::Value::Array(items) => items
             .into_iter()
             .filter_map(|e| serde_json::from_value(e).ok())
             .collect(),
         one => serde_json::from_value(one).into_iter().collect(),
+    };
+    let is_own = |id: &str, record: Option<&MarkerRecord>| {
+        own.is_some_and(|dir| crate::markers::change_own(dir, id, record).unwrap_or(false))
     };
     let mut markers = lock();
     for event in events {
@@ -218,6 +224,7 @@ fn apply(events: serde_json::Value, sender: &str, now: i64) {
             .map_or_else(|| sender.to_owned(), |s| s.rns_identity.clone());
         if event.event_type == DELETE_EVENT {
             if let Ok(id) = replica_id(&event.payload) {
+                is_own(&id, None);
                 markers.remove(&id);
             }
         } else if UPSERT_EVENTS.contains(&event.event_type.as_str())
@@ -226,6 +233,9 @@ fn apply(events: serde_json::Value, sender: &str, now: i64) {
         {
             let existing = markers.get(&id).map(|m| record_of(&m.marker));
             count(APPLIED);
+            if is_own(&id, Some(&record)) {
+                continue;
+            }
             if supersedes(&record, existing.as_ref()) {
                 markers.insert(
                     id,
@@ -265,6 +275,7 @@ fn record_of(marker: &OwnMarker) -> MarkerRecord {
         created_ts_ms: marker.updated_ms,
         updated_ts_ms: marker.updated_ms,
         picture: None,
+        stale_ts_ms: None,
     }
 }
 
@@ -313,6 +324,7 @@ mod tests {
             )]),
             "hub",
             1,
+            None,
         );
         let got = received_markers();
         assert_eq!(got.len(), 1);
@@ -325,6 +337,7 @@ mod tests {
             event("mission.marker.updated", "2026-11-15T13:00:00Z", 10.0),
             "hub",
             2,
+            None,
         );
         assert!((received_markers()[0].marker.lat - 43.9).abs() < 1e-9);
         apply(
@@ -335,6 +348,7 @@ mod tests {
             ),
             "hub",
             3,
+            None,
         );
         assert!((received_markers()[0].marker.lat - 44.0).abs() < 1e-9);
         // Other events are ignored; a delete removes it.
@@ -342,9 +356,15 @@ mod tests {
             json!({"event_type": "mission.registry.origin.telemetry.upsert", "payload": {}}),
             "hub",
             4,
+            None,
         );
         assert_eq!(received_markers().len(), 1);
-        apply(event(DELETE_EVENT, "2026-11-15T14:06:00Z", 44.0), "hub", 5);
+        apply(
+            event(DELETE_EVENT, "2026-11-15T14:06:00Z", 44.0),
+            "hub",
+            5,
+            None,
+        );
         assert!(received_markers().is_empty());
     }
 
@@ -373,6 +393,43 @@ mod tests {
                 .any(|m| m.marker.name == "Neutral 2" && m.received_ms == 7),
             "{got:?}"
         );
+    }
+
+    #[test]
+    fn anyones_change_to_an_own_marker_goes_to_its_store() {
+        let _serial = SERIAL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        lock().clear();
+        let dir = std::env::temp_dir().join(format!("r3akt-uas-own-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let created = event("mission.marker.created", "2026-11-15T14:00:00Z", 43.9);
+        let id = "0123456789abcdef0123456789abcdef";
+        let record = from_api_value(&created["payload"], id.to_owned()).unwrap();
+        crate::markers::save(&dir, &record).unwrap();
+        let moved = event("mission.marker.updated", "2026-11-15T14:05:00Z", 44.0);
+        let lat = || crate::markers::load(&dir, id).unwrap().map(|m| m.lat);
+        apply(moved, "peer", 1, Some(&dir));
+        assert_eq!(lat(), Some(44.0));
+        // As REM sends it: the shared encoder, straight from the REM user's own identity.
+        let mut by_rem = record.clone();
+        by_rem.lat = 44.5;
+        by_rem.updated_ts_ms += 600_000;
+        let fields = r3akt_map_core::marker_wire::encode_fields(
+            "mission.marker.position.updated",
+            &by_rem,
+            "bb22",
+            None,
+        )
+        .unwrap();
+        let mut fields = r3akt_map_core::msgpack::to_json(&fields).unwrap();
+        apply(fields["13"].take(), "rem", 2, Some(&dir));
+        assert_eq!(lat(), Some(44.5));
+        assert!(received_markers().is_empty(), "not a team marker");
+        let deleted = event(DELETE_EVENT, "2026-11-15T14:16:00Z", 44.0);
+        apply(deleted, "another peer", 3, Some(&dir));
+        assert_eq!(lat(), None);
     }
 
     #[test]

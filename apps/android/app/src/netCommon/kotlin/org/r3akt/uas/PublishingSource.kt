@@ -31,8 +31,8 @@ import kotlin.concurrent.thread
 /**
  * Test builds only (D-4, D-18): [inner] published to the RCH hub named by the Gradle properties
  * `r3aktHubAddress` and `r3aktHubDestination`, optionally in the RCH team `r3aktTeamUid`. Publishing
- * starts on the operator's tap in the session log and stops when the cockpit activity pauses (D-16);
- * while it runs, the same button opens the operator-marker list and a tap on the aim cross places a marker.
+ * starts on the operator's tap on MESH, stops while the cockpit activity is paused (D-16) and starts
+ * again when it returns; while it runs, the same button opens the operator-marker list and a tap on the aim cross places a marker.
  * Each flavour has its own [storeName], so its identity, aircraft and markers stay its own.
  * The app reports "sent", never "accepted"; a refusal the hub sends back shows on the MESH status.
  *
@@ -72,7 +72,9 @@ class PublishingSource(
             }
             override fun onActivityCreated(activity: Activity, state: Bundle?) {}
             override fun onActivityStarted(activity: Activity) {}
-            override fun onActivityResumed(activity: Activity) {}
+            override fun onActivityResumed(activity: Activity) {
+                if (activity is MainActivity && stoppedByPause) startPublishing()
+            }
             override fun onActivityStopped(activity: Activity) {}
             override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) {}
             override fun onActivityDestroyed(activity: Activity) {
@@ -89,9 +91,9 @@ class PublishingSource(
 
     private val ownMarkers = BridgeMarkerOps(worker, ::readMarkers) { publishing }
 
-    // Only this app's own calls change the store, all on [worker]: each reads it back there when done.
+    // Runs on [worker]: after each of this app's own changes, and every [RECEIVED_PERIOD_MS] for changes received from others.
     private fun readMarkers() {
-        runCatching { markerList() }.onSuccess { markerCache = it }
+        runCatching { markerList() }.onSuccess { if (it != markerCache) markerCache = it }
     }
 
     override fun markerOps(): MarkerOps = ownMarkers
@@ -114,11 +116,14 @@ class PublishingSource(
 
     // Inner contacts (simulated ones in simNet), this app's markers and the team markers received
     // from the hub (UAS-PRD-013). A marker placed from a simulated aircraft carries the
-    // "SIMULATED · " note prefix (markers.rs), so it counts as simulated.
+    // "SIMULATED · " note prefix (markers.rs), so it counts as simulated. Stale markers are left out,
+    // as on the hub's map, until they change again.
     override fun contacts(): List<Contact> {
         val own = markerCache
         val now = SystemClock.elapsedRealtime()
-        if (own !== shownOwn || now - shownAtMs >= RECEIVED_PERIOD_MS) {
+        val due = now - shownAtMs >= RECEIVED_PERIOD_MS
+        if (due && publishing) worker.execute(::readMarkers)
+        if (own !== shownOwn || due) {
             shown = markerContacts(own)
             shownOwn = own
             shownAtMs = now
@@ -133,8 +138,9 @@ class PublishingSource(
 
     private fun markerContacts(own: List<OwnMarker>): List<Contact> {
         val ownIds = own.mapTo(HashSet()) { it.objectId }
-        val received = receivedMarkers().filter { it.marker.objectId !in ownIds }
-        return own.map { m ->
+        val now = System.currentTimeMillis()
+        val received = receivedMarkers().filter { it.marker.objectId !in ownIds && it.marker.staleAtMs > now }
+        return own.filter { it.staleAtMs > now }.map { m ->
             Contact(
                 id = m.objectId, name = m.name, symbol = m.symbol, lat = m.lat, lon = m.lon,
                 source = "this app",
@@ -263,7 +269,7 @@ class PublishingSource(
                 when {
                     publishing -> "${s.state.name}, hub connected ${s.hubConnected}, fixes sent ${s.fixesSent}" +
                         if (s.state == PublishState.SENT) " (handed to LXMF, not confirmed by the hub)" else ""
-                    stoppedByPause -> "Stopped when the cockpit paused; MESH → START PUBLISH"
+                    stoppedByPause -> "Stopped while the cockpit is paused"
                     else -> "Off; MESH → START PUBLISH"
                 } + (error?.let { "\nError: $it" } ?: ""),
             ),
