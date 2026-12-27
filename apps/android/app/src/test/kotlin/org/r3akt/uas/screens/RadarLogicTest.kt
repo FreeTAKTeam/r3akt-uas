@@ -71,4 +71,15 @@ class RadarLogicTest {
     }
 
     private operator fun <T> List<T>.component6() = this[5]
+
+    @Test fun roundingAtUnitBoundaries() {
+        assertEquals("999 m", RadarLogic.distance(999.4))
+        assertEquals("1 km", RadarLogic.distance(999.6))
+        assertEquals("9.95 km", RadarLogic.distance(9_950.0))
+        assertEquals("10 km", RadarLogic.distance(9_996.0))
+        assertEquals("10 km", RadarLogic.distance(10_000.0))
+        assertEquals("000°", RadarLogic.bearing(-0.4))
+        assertEquals("359°", RadarLogic.bearing(359.4))
+        assertEquals(0.0, RadarLogic.normalize(-1e-16), 0.0)
+    }
 }

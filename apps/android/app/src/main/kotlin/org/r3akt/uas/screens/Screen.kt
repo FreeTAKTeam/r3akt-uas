@@ -9,6 +9,7 @@ import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import org.r3akt.uas.Contact
 import org.r3akt.uas.R
 import org.r3akt.uas.hud.Hud
 import org.r3akt.uas.hud.HudState
@@ -29,7 +30,8 @@ enum class Screen(val title: String) {
  */
 interface ScreenPage {
     val view: View
-    fun update(state: HudState) {}
+    /** [contacts] are the ones read for the same tick; null when reading them failed. */
+    fun update(state: HudState, contacts: List<Contact>?) {}
     fun close() {}
 }
 

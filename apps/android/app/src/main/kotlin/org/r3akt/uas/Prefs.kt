@@ -31,8 +31,13 @@ object Prefs {
 
     private fun prefs(context: Context) = context.getSharedPreferences("prefs", Context.MODE_PRIVATE)
 
-    fun radarRangeM(context: Context): Int =
-        prefs(context).getInt("radar_range_m", RADAR_RANGES_M[0]).takeIf { it in RADAR_RANGES_M } ?: RADAR_RANGES_M[0]
+    // Read on every cockpit poll or HUD draw, so kept in memory after the first read.
+    @Volatile private var radarRange: Int? = null
+    @Volatile private var announceInterval: Long? = null
+
+    fun radarRangeM(context: Context): Int = radarRange
+        ?: (prefs(context).getInt("radar_range_m", RADAR_RANGES_M[0]).takeIf { it in RADAR_RANGES_M } ?: RADAR_RANGES_M[0])
+            .also { radarRange = it }
 
     fun streamUrl(context: Context): String? = prefs(context).getString("stream_url", null)?.takeIf { validStreamUrl(it) }
 
@@ -66,6 +71,7 @@ object Prefs {
     fun setRadarRangeM(context: Context, metres: Int) {
         require(metres in RADAR_RANGES_M)
         prefs(context).edit().putInt("radar_range_m", metres).apply()
+        radarRange = metres
     }
 
     /** Hub settings saved on SETTINGS (publish builds), each null when not saved. */
@@ -92,11 +98,13 @@ object Prefs {
     /** A destination hash or RCH team UID: 32 hex digits. */
     fun validHex32(value: String): Boolean = Regex("^[0-9a-fA-F]{32}$").matches(value)
 
-    fun announceIntervalS(context: Context): Long =
-        prefs(context).getLong("announce_interval_s", ANNOUNCE_DEFAULT_S).coerceAtLeast(ANNOUNCE_MIN_S)
+    fun announceIntervalS(context: Context): Long = announceInterval
+        ?: prefs(context).getLong("announce_interval_s", ANNOUNCE_DEFAULT_S).coerceAtLeast(ANNOUNCE_MIN_S)
+            .also { announceInterval = it }
 
     fun setAnnounceIntervalS(context: Context, seconds: Long) {
         require(seconds >= ANNOUNCE_MIN_S)
         prefs(context).edit().putLong("announce_interval_s", seconds).apply()
+        announceInterval = seconds
     }
 }

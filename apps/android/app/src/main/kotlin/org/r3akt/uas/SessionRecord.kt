@@ -43,7 +43,7 @@ data class SessionRecord(
             var rejections = 0
             var endMs: Long? = null
             var truncated = false
-            val events = objects.drop(1).map { e ->
+            val events = objects.drop(1).mapNotNull { e -> runCatching {
                 val text = when (e.optString("type")) {
                     "status" -> "STATUS ${e.optString("status")}"
                     "airborne" -> when (e.nullable("airborne") as Boolean?) {
@@ -55,14 +55,17 @@ data class SessionRecord(
                     "rth" -> if (e.optBoolean("active")) "RTH ON" else "RTH OFF"
                     "flight_mode" -> "FLIGHT MODE ${e.nullable("mode") ?: "unknown"}"
                     "fix" -> {
+                        val lat = e.nullable("lat") as Number?
+                        val lon = e.nullable("lon") as Number?
                         val alt = e.nullable("alt_m") as Number?
                         val ref = e.optString("alt_ref", "UNKNOWN")
                         if (alt != null && ref == "TAKEOFF_RELATIVE") maxAlt = maxOf(maxAlt ?: alt.toDouble(), alt.toDouble())
-                        "FIX %.5f, %.5f · %s".format(Locale.ROOT, e.getDouble("lat"), e.getDouble("lon"), altitudeText(alt?.toDouble(), ref))
+                        val at = if (lat == null || lon == null) "position unknown" else "%.5f, %.5f".format(Locale.ROOT, lat.toDouble(), lon.toDouble())
+                        "FIX $at · ${altitudeText(alt?.toDouble(), ref)}"
                     }
                     "action" -> {
-                        actions++
                         val error = e.nullable("error") as String?
+                        actions++
                         if (error != null) rejections++
                         "${e.optString("action").replace('_', ' ')} " + (error?.let { "REJECTED · DJI: $it" } ?: "ACCEPTED")
                     }
@@ -71,7 +74,7 @@ data class SessionRecord(
                     else -> e.optString("type").uppercase()
                 }
                 Event(e.optLong("seq"), e.optLong("time_ms"), text)
-            }
+            }.getOrNull() }
             val startMs = head.optLong("time_ms")
             return SessionRecord(
                 id = head.optString("session_id"),

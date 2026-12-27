@@ -45,6 +45,8 @@ class AimMarkerPanel(
     private val worker: Executor,
     private val cameraPose: (() -> CameraPose?)?,
     private val offset: Pair<Double, Double>? = null,
+    /** Called on [worker] after every placement, refused or not: one that timed out may still be stored. */
+    private val onChanged: () -> Unit,
 ) {
     private val s = hud.unit
     private val label = activity.resources.getFont(R.font.rajdhani_bold)
@@ -147,7 +149,7 @@ class AimMarkerPanel(
         setName("")
         worker.execute {
             val next = nextName(lastBase)
-            activity.runOnUiThread { if (nameField.text.isEmpty()) setName(next) }
+            activity.runOnUiThread { if (!closed && nameField.text.isEmpty()) setName(next) }
         }
 
         val content = activity.findViewById<ViewGroup>(android.R.id.content)
@@ -173,14 +175,17 @@ class AimMarkerPanel(
                 else if (pose == null) markerCreate(name, affiliation).name
                 else markerCreateAtCamera(name, affiliation, pose() ?: error("no aircraft position, heading or gimbal angle")).name
             }
+            onChanged()
             activity.runOnUiThread {
+                val app = activity.applicationContext
                 place.isEnabled = true
                 result.onSuccess {
                     close()
                     // Stored is not sent: the outbox may still hold it (UAS-PRD-010).
-                    Toast.makeText(activity, "$it placed (stored for the hub)", Toast.LENGTH_LONG).show()
+                    Toast.makeText(app, "$it placed (stored for the hub)", Toast.LENGTH_LONG).show()
                 }.onFailure {
-                    problem.text = "NOT PLACED: ${it.message?.removePrefix("reason=") ?: it}"
+                    val why = "NOT PLACED: ${it.message?.removePrefix("reason=") ?: it}"
+                    if (closed) Toast.makeText(app, "$name $why", Toast.LENGTH_LONG).show() else problem.text = why
                 }
             }
         }
@@ -215,7 +220,11 @@ class AimMarkerPanel(
                     PictureCapture(PictureImage.thumbnail(frame), PictureImage.reduced(frame), w.toUInt(), h.toUInt(), takenMs)
                 }.also { frame.recycle() }
                 worker.execute {
-                    val result = capture.mapCatching { markerCreatePicture(name, pose, it).name }
+                    val result = capture.mapCatching {
+                        check(!activity.isDestroyed) { "the cockpit was closed" }
+                        markerCreatePicture(name, pose, it).name
+                    }
+                    onChanged()
                     pictureBusy = false
                     activity.runOnUiThread {
                         Toast.makeText(app, result.fold(
@@ -285,7 +294,7 @@ class AimMarkerPanel(
                 setOnClickListener {
                     worker.execute {
                         val next = nextName(base)
-                        activity.runOnUiThread { setName(next); fold() }
+                        activity.runOnUiThread { if (!closed) { setName(next); fold() } }
                     }
                 }
             }, LinearLayout.LayoutParams(0, px(30f), 1f).apply { marginEnd = px(4f) })
@@ -345,7 +354,7 @@ class AimMarkerPanel(
     // Alpha-1, Alpha-2, ...: the FreeTAKUAS counter, one above the highest so a delete never repeats a name.
     // Runs on the worker (it reads the store).
     private fun nextName(base: String) =
-        "$base-${(markerList().mapNotNull { it.name.removePrefix("$base-").toIntOrNull() }.maxOrNull() ?: 0) + 1}"
+        "$base-${(runCatching { markerList() }.getOrDefault(emptyList()).mapNotNull { it.name.removePrefix("$base-").toIntOrNull() }.maxOrNull() ?: 0) + 1}"
 
     private fun color(a: Affiliation) = when (a) {
         Affiliation.FRIENDLY -> 0xFF4FA8FF.toInt()
@@ -354,21 +363,26 @@ class AimMarkerPanel(
         Affiliation.UNKNOWN -> Hud.AMBER
     }
 
-    private companion object {
-        const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
-        const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
-        val names = listOf(
+    companion object {
+        /** Cancels the panel left open on [activity], when it is destroyed. */
+        fun closeCurrent(activity: Activity) {
+            current?.takeIf { it.activity === activity }?.close()
+        }
+
+        private const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
+        private const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
+        private val names = listOf(
             "Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot", "Golf", "Hotel", "India", "Juliett",
             "Kilo", "Lima", "Mike", "November", "Oscar", "Papa", "Quebec", "Romeo", "Sierra", "Tango",
             "Uniform", "Victor", "Whiskey", "X-ray", "Yankee", "Zulu",
         )
         // Kept for the next marker in this session: repeated hostiles need no re-pick.
-        var lastAffiliation = Affiliation.HOSTILE
-        var lastBase = "Alpha"
-        var current: AimMarkerPanel? = null
-        var lastPicture = false
-        @Volatile var pictureBusy = false
+        private var lastAffiliation = Affiliation.HOSTILE
+        private var lastBase = "Alpha"
+        private var current: AimMarkerPanel? = null
+        private var lastPicture = false
+        @Volatile private var pictureBusy = false
         // Cropping yields to flight control and video (issue #19).
-        val imaging: Executor = Executors.newSingleThreadExecutor { Thread(it, "picture-crop").apply { priority = Thread.MIN_PRIORITY } }
+        private val imaging: Executor = Executors.newSingleThreadExecutor { Thread(it, "picture-crop").apply { priority = Thread.MIN_PRIORITY } }
     }
 }

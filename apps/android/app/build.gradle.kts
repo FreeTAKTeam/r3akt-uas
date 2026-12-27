@@ -12,9 +12,8 @@ android {
         applicationId = "org.r3akt.uas"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 2
-        versionName = "0.1.0-alpha.1"
-        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
+        versionCode = 3
+        versionName = "0.1.0-alpha.2"
     }
 
     // Release signing from Gradle properties outside the repository; without them the release APK is unsigned.
@@ -28,7 +27,12 @@ android {
         }
     }
     buildTypes {
-        getByName("release") { signingConfig = signingConfigs.findByName("release") }
+        getByName("release") {
+            signingConfig = signingConfigs.findByName("release")
+            // Off by default: DJI's packed code reaches libraries by name, so a minified build needs an aircraft test first.
+            isMinifyEnabled = providers.gradleProperty("r3aktMinify").map(String::toBoolean).getOrElse(false)
+            proguardFiles(getDefaultProguardFile("proguard-android.txt"), "proguard-rules.pro")
+        }
     }
 
     flavorDimensions += "aircraft"
@@ -36,12 +40,19 @@ android {
     // release builds carry none (see androidComponents below): the operator enters them on SETTINGS.
     val hub = { name: String -> "\"" + providers.gradleProperty(name).getOrElse("") + "\"" }
     val djiApiKey = providers.gradleProperty("djiApiKey").getOrElse("")
+    // Set per flavor: Gradle adds a flavor's filters to those of defaultConfig.
+    val simAbis = listOf("arm64-v8a", "x86_64")
+    val djiAbis = listOf("arm64-v8a") // DJI SDK 4.18 has no x86_64 libraries (G-10).
     productFlavors {
         // Simulator: no DJI SDK, no registration credentials, no hardware (UAS-SCF-002).
-        create("sim") { dimension = "aircraft" }
+        create("sim") {
+            dimension = "aircraft"
+            ndk { abiFilters += simAbis }
+        }
         // Test build only (D-4): the simulator plus RCH publication, behind -Pr3aktPublish=true.
         create("simNet") {
             dimension = "aircraft"
+            ndk { abiFilters += simAbis }
             buildConfigField("String", "HUB_ADDRESS", hub("r3aktHubAddress"))
             buildConfigField("String", "HUB_DESTINATION", hub("r3aktHubDestination"))
             // Optional RCH team UID (field 11): with it the hub relays the aircraft to that team's REM clients.
@@ -49,11 +60,13 @@ android {
         }
         create("dji4") {
             dimension = "aircraft"
+            ndk { abiFilters += djiAbis }
             manifestPlaceholders["djiApiKey"] = djiApiKey
         }
         // Test build only (D-18): the DJI aircraft plus RCH publication, behind -Pr3aktPublish=true.
         create("dji4Net") {
             dimension = "aircraft"
+            ndk { abiFilters += djiAbis }
             manifestPlaceholders["djiApiKey"] = djiApiKey
             buildConfigField("String", "HUB_ADDRESS", hub("r3aktHubAddress"))
             buildConfigField("String", "HUB_DESTINATION", hub("r3aktHubDestination"))

@@ -13,12 +13,15 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
 import org.r3akt.uas.R
+import org.r3akt.uas.screens.RadarLogic
 import org.r3akt.uas.screens.Screen
 import org.r3akt.uas.bridge.AltitudeReference
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
@@ -32,7 +35,11 @@ class HudView(context: Context) : ViewGroup(context) {
     private class Place(val x: Float, val y: Float, val w: Float, val h: Float, val anchor: Anchor) : LayoutParams(0, 0)
 
     var state = HudState(status = "NOT CONNECTED", simulated = false)
-        set(value) { field = value; applyState() }
+        set(value) {
+            if (value.latitudeDeg != field.latitudeDeg || value.longitudeDeg != field.longitudeDeg) radarPlot = null
+            field = value
+            applyState()
+        }
 
     /** An action error (title, detail); stays until the operator dismisses it (UAS-FLT-005). */
     var alert: Pair<String, String>? = null
@@ -54,7 +61,23 @@ class HudView(context: Context) : ViewGroup(context) {
 
     /** Contacts for the small radar, set on every cockpit poll. */
     var contacts: List<org.r3akt.uas.Contact> = emptyList()
-        set(value) { if (value != field) { field = value; invalidate() } }
+        set(value) {
+            // Read on the poll, not in onDraw: a range changed on a page shows without any other change.
+            val range = org.r3akt.uas.Prefs.radarRangeM(context)
+            if (value == field && range == radarRangeM) return
+            field = value
+            radarRangeM = range
+            radarPlot = null
+            invalidate()
+        }
+
+    private var radarRangeM = org.r3akt.uas.Prefs.radarRangeM(context)
+
+    /** A contact inside the radar range, from the aircraft. */
+    private class Plotted(val symbol: String, val rangeM: Double, val bearingDeg: Double)
+
+    /** What the small radar draws; null after the position, the contacts or the range changed. */
+    private var radarPlot: List<Plotted>? = null
 
     /** The HUD scale and the screen y of the design's line [dy], for overlays laid out on the same grid. */
     val unit get() = s
@@ -91,13 +114,13 @@ class HudView(context: Context) : ViewGroup(context) {
     private val radar = button(Hud.radar, "RADAR").apply { contentDescription = "Radar" }
     private val setup = button(Hud.setup, "SETUP").apply { contentDescription = "Connection and setup" }
     private val stream = button(Hud.stream, "STREAM")
-    private val announce = button(Hud.announce, "ANNOUNCE").apply { contentDescription = "Announce this app to the mesh" }
+    private val announce = button(Hud.announce, "ANNOUNCE")
     private val sessions = button(Hud.history, "HIST").apply { contentDescription = "Sessions and recordings" }
     // Invisible: the small radar is drawn below; this only takes the tap.
     private val radarTap = View(context).apply { contentDescription = "Open the radar"; isFocusable = true }
     private val log = button(Hud.mesh, "MESH").apply { contentDescription = "Mesh: hub publishing, markers and status" }
     private val slider = HudSlider(context, { s }, label)
-    private val cancel = button(null, "CANCEL")
+    private val cancel = button(null, "CANCEL").apply { contentDescription = "Cancel" }
     private val dismiss = button(Hud.close, bare = true).apply { contentDescription = "Dismiss error" }
     // Invisible: the reticle is drawn below; this only takes the tap.
     // Invisible: the gimbal scale is drawn below; a tap points the camera down or back to level.
@@ -187,6 +210,7 @@ class HudView(context: Context) : ViewGroup(context) {
         stream.contentDescription = (if (st.streaming) "Stop the video stream" else "Stream video to the video server") +
             if (stream.isEnabled) "" else ", unavailable"
         announce.isEnabled = FlightAction.ANNOUNCE in st.actions
+        announce.contentDescription = "Announce this app to the mesh" + if (announce.isEnabled) "" else ", unavailable"
         gimbalTap.isEnabled = gimbalAction() in st.actions
         gimbalTap.contentDescription = (if (gimbalAction() == FlightAction.GIMBAL_DOWN) "Point the gimbal down" else "Level the gimbal") +
             if (gimbalTap.isEnabled) "" else ", unavailable"
@@ -249,6 +273,8 @@ class HudView(context: Context) : ViewGroup(context) {
         setMeasuredDimension(w, h)
         val usable = (w - cutLeft - cutRight).toFloat()
         s = min(usable / 960f, h / 540f)
+        haloLine.setShadowLayer(1.5f * s, 0f, 0f, Hud.HALO)
+        text.setShadowLayer(2f * s, 0f, 0f, Hud.HALO)
         extra = usable - 960f * s
         ox = cutLeft.toFloat()
         oy = (h - 540f * s) / 2
@@ -284,7 +310,10 @@ class HudView(context: Context) : ViewGroup(context) {
 
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.SQUARE }
+    /** [line] with the dark halo that keeps the scales readable over video; the halo is set in onMeasure. */
+    private val haloLine = Paint(line)
     private val text = TextPaint(Paint.ANTI_ALIAS_FLAG)
+    private var confirmBody: StaticLayout? = null
     private val rect = RectF()
     private val path = Path()
 
@@ -294,10 +323,9 @@ class HudView(context: Context) : ViewGroup(context) {
     }
 
     private fun stroke(c: Canvas, x1: Float, y1: Float, x2: Float, y2: Float, color: Int, width: Float = 2f) {
-        line.color = color
-        line.strokeWidth = width * s
-        line.setShadowLayer(1.5f * s, 0f, 0f, Hud.HALO)
-        c.drawLine(x1, y1, x2, y2, line)
+        haloLine.color = color
+        haloLine.strokeWidth = width * s
+        c.drawLine(x1, y1, x2, y2, haloLine)
     }
 
     /** Draws text at a baseline; returns its width. */
@@ -310,23 +338,22 @@ class HudView(context: Context) : ViewGroup(context) {
         text.color = color
         text.textAlign = align
         text.letterSpacing = spacing
-        text.setShadowLayer(2f * s, 0f, 0f, Hud.HALO)
         c.drawText(str, x, y, text)
         return text.measureText(str)
     }
 
     private fun box(c: Canvas, l: Float, t: Float, r: Float, b: Float, color: Int = Hud.GREEN) {
         plate(c, l, t, r, b)
-        line.color = color
-        line.strokeWidth = 1.5f * s
-        line.setShadowLayer(1.5f * s, 0f, 0f, Hud.HALO)
-        c.drawRect(l, t, r, b, line)
+        haloLine.color = color
+        haloLine.strokeWidth = 1.5f * s
+        c.drawRect(l, t, r, b, haloLine)
     }
 
-    private fun fmt(v: Double?, digits: Int = 1) = v?.let { "%.${digits}f".format(it) } ?: "—"
+    private fun fmt(v: Double?, digits: Int = 1) = v?.let { "%.${digits}f".format(Locale.ROOT, it) } ?: "—"
 
     override fun onDraw(canvas: Canvas) {
         val st = state
+        val heading = st.headingDeg?.takeIf { it.isFinite() }
         // With live video the canvas stays clear so the video view behind shows through.
         if (!st.video) {
             canvas.drawColor(0xFF0A0F0B.toInt())
@@ -335,17 +362,17 @@ class HudView(context: Context) : ViewGroup(context) {
         }
 
         drawTopBar(canvas, st)
-        drawHeading(canvas, st.headingDeg)
+        drawHeading(canvas, heading)
         drawSpeed(canvas, st)
         drawAltitude(canvas, st)
-        drawGimbal(canvas, st.gimbalPitchDeg)
+        drawGimbal(canvas, st.gimbalPitchDeg?.takeIf { it.isFinite() })
         if (st.recording == true) {
-            val t = st.recordingTimeS?.let { "%d:%02d".format(it / 60, it % 60) } ?: "—"
+            val t = st.recordingTimeS?.let { "%d:%02d".format(Locale.ROOT, it / 60, it % 60) } ?: "—"
             write(canvas, "REC $t", x(914f, Anchor.RIGHT), y(326f), 12f, Hud.RED, monospace = true, align = Paint.Align.CENTER)
         }
         val confirm = pending
         if (confirm == null) drawReticle(canvas) else drawConfirm(canvas, st, confirm)
-        drawRadar(canvas, st.headingDeg)
+        drawRadar(canvas, heading)
         drawTelemetry(canvas, st)
         alert?.let { drawAlert(canvas, it.first, it.second) }
     }
@@ -359,12 +386,21 @@ class HudView(context: Context) : ViewGroup(context) {
         val home = st.homeDistanceM != null
         write(c, if (home) "HOME RECORDED" else "NO HOME POINT", l + 362 * s, y(194f), 12f,
             if (home) Hud.WHITE else Hud.AMBER, monospace = true, align = Paint.Align.RIGHT)
-        text.typeface = label; text.textSize = 14 * s; text.color = Hud.WHITE
-        text.textAlign = Paint.Align.LEFT; text.letterSpacing = 0f
         c.save()
         c.translate(l + 18 * s, y(204f))
-        StaticLayout.Builder.obtain(body, 0, body.length, text, (344 * s).toInt()).setMaxLines(3).build().draw(c)
+        confirmLayout(body).draw(c)
         c.restore()
+    }
+
+    private fun confirmLayout(body: String): StaticLayout {
+        val w = (344 * s).toInt()
+        confirmBody?.let { if (it.text == body && it.width == w && it.paint.textSize == 14 * s) return it }
+        // Its own paint: a StaticLayout keeps the one it was built with, and [text] changes on every write.
+        val paint = TextPaint(text).apply {
+            typeface = label; textSize = 14 * s; color = Hud.WHITE
+            textAlign = Paint.Align.LEFT; letterSpacing = 0f
+        }
+        return StaticLayout.Builder.obtain(body, 0, body.length, paint, w).setMaxLines(3).build().also { confirmBody = it }
     }
 
     private fun drawAlert(c: Canvas, title: String, detail: String) {
@@ -461,7 +497,7 @@ class HudView(context: Context) : ViewGroup(context) {
                 val major = n % 10 == 0
                 stroke(c, tx, y(61f), tx, y(if (major) 73f else 67f), Hud.WHITE)
                 if (major && abs(d - hdg) >= 10) {
-                    val name = when (n) { 0 -> "N"; 90 -> "E"; 180 -> "S"; 270 -> "W"; else -> "%03d".format(n) }
+                    val name = when (n) { 0 -> "N"; 90 -> "E"; 180 -> "S"; 270 -> "W"; else -> "%03d".format(Locale.ROOT, n) }
                     write(c, name, tx, y(88f), 12f, Hud.GREEN, monospace = true, align = Paint.Align.CENTER)
                 }
                 d += 5
@@ -471,7 +507,7 @@ class HudView(context: Context) : ViewGroup(context) {
         }
         write(c, "HDG", x(412f, Anchor.CENTER), y(116f), 11f, Hud.GREEN)
         box(c, x(446f, Anchor.CENTER), y(98f), x(514f, Anchor.CENTER), y(124f))
-        write(c, hdg?.let { "%03d°".format(((it.toInt() % 360) + 360) % 360) } ?: "—", cx, y(117f), 17f, Hud.WHITE, monospace = true, align = Paint.Align.CENTER)
+        write(c, hdg?.let { RadarLogic.bearing(it) } ?: "—", cx, y(117f), 17f, Hud.WHITE, monospace = true, align = Paint.Align.CENTER)
     }
 
     private fun drawSpeed(c: Canvas, st: HudState) {
@@ -497,7 +533,7 @@ class HudView(context: Context) : ViewGroup(context) {
         }
         box(c, l + 2 * s, mid - 15 * s, l + 54 * s, mid + 15 * s)
         write(c, fmt(v), l + 28 * s, mid + 6 * s, 17f, Hud.WHITE, monospace = true, align = Paint.Align.CENTER)
-        val vs = st.verticalSpeedMps?.let { (if (it >= 0) "+" else "") + "%.1f m/s".format(it) } ?: "—"
+        val vs = st.verticalSpeedMps?.let { (if (it >= 0) "+" else "") + "%.1f m/s".format(Locale.ROOT, it) } ?: "—"
         // Starts right of the radar ring.
         val w = write(c, "V.S", l + 26 * s, y(412f), 11f, Hud.GREEN)
         write(c, vs, l + 26 * s + w + 6 * s, y(412f), 15f, Hud.WHITE, monospace = true)
@@ -551,7 +587,8 @@ class HudView(context: Context) : ViewGroup(context) {
             write(c, "$deg", gx - 8 * s, y(ty + 4f), 10f, Hud.GREEN, monospace = true, align = Paint.Align.RIGHT)
         }
         if (pitch != null) {
-            val py = y(160f + (-pitch.toFloat() / 90f) * 220f)
+            // Only the pointer stops at the ends of the scale; the number is always the reported pitch.
+            val py = y(160f + (-pitch.coerceIn(-90.0, 0.0).toFloat() / 90f) * 220f)
             path.reset()
             path.moveTo(gx + 3 * s, py)
             path.lineTo(gx + 11 * s, py - 6 * s)
@@ -559,7 +596,7 @@ class HudView(context: Context) : ViewGroup(context) {
             path.close()
             fill.color = Hud.WHITE
             c.drawPath(path, fill)
-            write(c, "%.0f°".format(pitch), gx + 13 * s, py + 4 * s, 12f, Hud.WHITE, monospace = true)
+            write(c, "${pitch.roundToInt()}°", gx + 13 * s, py + 4 * s, 12f, Hud.WHITE, monospace = true)
         }
     }
 
@@ -623,8 +660,8 @@ class HudView(context: Context) : ViewGroup(context) {
             fill.color = Hud.WHITE
             c.drawPath(path, fill)
         }
-        val maxM = org.r3akt.uas.Prefs.radarRangeM(context).toDouble()
-        write(c, org.r3akt.uas.screens.RadarLogic.distance(maxM), cx, cy + 48 * s, 10f, Hud.GREEN, monospace = true, align = Paint.Align.CENTER)
+        val maxM = radarRangeM.toDouble()
+        write(c, RadarLogic.distance(maxM), cx, cy + 48 * s, 10f, Hud.GREEN, monospace = true, align = Paint.Align.CENTER)
         // Contacts inside the range, north-up without heading; none without aircraft position (UAS-RAD-008).
         val lat = state.latitudeDeg
         val lon = state.longitudeDeg
@@ -632,15 +669,21 @@ class HudView(context: Context) : ViewGroup(context) {
             write(c, "NO POSITION", cx, cy + 24 * s, 11f, Hud.AMBER, align = Paint.Align.CENTER)
             return
         }
-        val polar = contacts.map { k ->
-            FloatArray(2).also { android.location.Location.distanceBetween(lat, lon, k.lat, k.lon, it) }
-        }
-        val sel = org.r3akt.uas.screens.RadarLogic.select(polar.map { it[0].toDouble() }, maxM)
+        val plot = radarPlot ?: plotContacts(lat, lon, maxM).also { radarPlot = it }
         line.strokeWidth = 1f * s
-        for (i in sel.drawn) {
-            val (dx, dy) = org.r3akt.uas.screens.RadarLogic.project(polar[i][0].toDouble(), polar[i][1].toDouble(), hdg, maxM, 62.0 * s)
-            org.r3akt.uas.screens.ContactSymbol.draw(c, contacts[i].symbol, cx + dx.toFloat(), cy + dy.toFloat(), 3.5f * s, fill, line)
+        for (k in plot) {
+            val (dx, dy) = RadarLogic.project(k.rangeM, k.bearingDeg, hdg, maxM, 62.0 * s)
+            org.r3akt.uas.screens.ContactSymbol.draw(c, k.symbol, cx + dx.toFloat(), cy + dy.toFloat(), 3.5f * s, fill, line)
         }
+    }
+
+    private fun plotContacts(lat: Double, lon: Double, maxM: Double): List<Plotted> {
+        val out = FloatArray(2)
+        val all = contacts.map {
+            android.location.Location.distanceBetween(lat, lon, it.lat, it.lon, out)
+            Plotted(it.symbol, out[0].toDouble(), out[1].toDouble())
+        }
+        return RadarLogic.select(all.map { it.rangeM }, maxM).drawn.map { all[it] }
     }
 
     private fun drawTelemetry(c: Canvas, st: HudState) {
@@ -652,19 +695,19 @@ class HudView(context: Context) : ViewGroup(context) {
         val lab = t + 20 * s
         val v = t + 43 * s
         write(c, "DIST HOME", l + 14 * s, lab, 11f, Hud.GREEN)
-        val dw = write(c, st.homeDistanceM?.let { "%.0f".format(it) } ?: "—", l + 14 * s, v, 19f, Hud.WHITE, monospace = true)
+        val dw = write(c, st.homeDistanceM?.let { "%.0f".format(Locale.ROOT, it) } ?: "—", l + 14 * s, v, 19f, Hud.WHITE, monospace = true)
         if (st.homeDistanceM != null) write(c, " m", l + 14 * s + dw, v, 12f, Hud.WHITE)
         stroke(c, l + 112 * s, t, l + 112 * s, t + 52 * s, Hud.GREEN_LINE, 1f)
         write(c, "POS WGS84", l + 126 * s, lab, 11f, Hud.GREEN)
         val lat = st.latitudeDeg
         val lon = st.longitudeDeg
         val pos = if (lat != null && lon != null) {
-            "%.5f %s  %.5f %s".format(abs(lat), if (lat >= 0) "N" else "S", abs(lon), if (lon >= 0) "E" else "W")
+            "%.5f %s  %.5f %s".format(Locale.ROOT, abs(lat), if (lat >= 0) "N" else "S", abs(lon), if (lon >= 0) "E" else "W")
         } else "—"
         write(c, pos, l + 126 * s, v, 15f, Hud.WHITE, monospace = true)
         stroke(c, l + 404 * s, t, l + 404 * s, t + 52 * s, Hud.GREEN_LINE, 1f)
         write(c, "FLT TIME", l + 418 * s, lab, 11f, Hud.GREEN)
-        val time = st.flightTimeS?.let { "%02d:%02d".format(it / 60, it % 60) } ?: "—"
+        val time = st.flightTimeS?.let { "%02d:%02d".format(Locale.ROOT, it / 60, it % 60) } ?: "—"
         write(c, time, l + 418 * s, v, 19f, Hud.WHITE, monospace = true)
     }
 }

@@ -10,6 +10,7 @@ import android.widget.TextView
 import android.widget.Toast
 import org.r3akt.uas.MarkerOps
 import org.r3akt.uas.hud.Hud
+import java.util.Locale
 
 /**
  * The app's own operator markers with MOVE HERE, DELETE and RESEND LAST FIX: one list for the
@@ -32,19 +33,22 @@ class MarkerList(private val activity: Activity, private val ops: MarkerOps) {
     init { refresh() }
 
     fun refresh() = ops.worker.execute {
-        val markers = runCatching { ops.list() }.getOrDefault(emptyList())
+        val markers = runCatching { ops.list() }.getOrNull()
         val pending = runCatching { ops.pending() }.getOrDefault("?")
         val publishing = ops.publishing
         activity.runOnUiThread { show(markers, pending, publishing) }
     }
 
-    private fun show(markers: List<MarkerOps.Marker>, pending: String, publishing: Boolean) {
+    private fun show(markers: List<MarkerOps.Marker>?, pending: String, publishing: Boolean) {
         // Stored is not sent: the outbox may still hold the latest change (UAS-PRD-010).
         header.text = (if (publishing) "" else "Publishing is off: open MESH, tap START PUBLISH.\n") +
             "This app's markers (last change made here)\n$pending change(s) stored, waiting for the hub"
         rows.removeAllViews()
-        if (markers.isEmpty()) rows.addView(TextView(activity).apply { text = "none"; setTextColor(Hud.DIM) })
-        for (m in markers) {
+        if (markers.isNullOrEmpty()) rows.addView(TextView(activity).apply {
+            text = if (markers == null) "The marker list could not be read" else "none"
+            setTextColor(if (markers == null) Hud.AMBER else Hud.DIM)
+        })
+        for (m in markers.orEmpty()) {
             rows.addView(LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -54,11 +58,17 @@ class MarkerList(private val activity: Activity, private val ops: MarkerOps) {
                 }, LinearLayout.LayoutParams(24, 24).apply { marginEnd = 16 })
                 addView(TextView(activity).apply {
                     setTextColor(Hud.WHITE)
-                    text = "${m.name} · ${m.symbol}\n%.5f, %.5f".format(m.lat, m.lon) + (m.notes?.let { "\n$it" } ?: "")
+                    text = "${m.name} · ${m.symbol}\n%.5f, %.5f".format(Locale.ROOT, m.lat, m.lon) + (m.notes?.let { "\n$it" } ?: "")
                 }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
                 addView(Button(activity).apply {
                     text = "MOVE HERE"
-                    setOnClickListener { run("moved") { ops.moveHere(m.id) } }
+                    setOnClickListener {
+                        AlertDialog.Builder(activity)
+                            .setMessage("Move ${m.name} to the aircraft's position? The move is sent to the hub.")
+                            .setPositiveButton("MOVE HERE") { _, _ -> run("moved") { ops.moveHere(m.id) } }
+                            .setNegativeButton("CANCEL", null)
+                            .show()
+                    }
                 })
                 addView(Button(activity).apply {
                     text = "DELETE"

@@ -14,8 +14,7 @@ object Variant {
         storeName = "publish",
         fix = { seq ->
             val now = (System.currentTimeMillis() / 1000).toULong()
-            sample(seq).copy(sampleTimeS = now, fixTimeS = now)
+            sample(seq).copy(sampleTimeS = now, fixTimeS = now) to { camera(seq).copy(sampleTimeMs = now * 1000u) }
         },
-        cameraPose = { seq, fix -> camera(seq).copy(sampleTimeMs = fix.fixTimeS * 1000u) },
     )
 }

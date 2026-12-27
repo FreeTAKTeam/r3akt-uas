@@ -13,10 +13,12 @@ import org.r3akt.uas.dji4.Dji4CameraMode
 import org.r3akt.uas.dji4.Dji4Link
 import org.r3akt.uas.dji4.Dji4Loader
 import org.r3akt.uas.dji4.Dji4Sdk
+import org.r3akt.uas.dji4.Dji4State
 import org.r3akt.uas.dji4.Dji4VideoView
 import org.r3akt.uas.hud.CameraMode
 import org.r3akt.uas.hud.FlightAction
 import org.r3akt.uas.hud.HudState
+import java.lang.ref.WeakReference
 
 /** A real aircraft through DJI SDK 4. Flight actions go straight to the SDK and nowhere else. */
 object Dji4Source : AircraftSource {
@@ -49,15 +51,16 @@ object Dji4Source : AircraftSource {
         override fun close() = Dji4Sdk.closeMedia()
     }
 
-    private var video: Dji4VideoView? = null
+    // Weak: this object outlives the activity the view belongs to.
+    private var video: WeakReference<Dji4VideoView>? = null
 
-    override fun videoView(context: Context): View = Dji4VideoView(context).also { video = it }
+    override fun videoView(context: Context): View = Dji4VideoView(context).also { video = WeakReference(it) }
 
     // The original goes to the aircraft's card; the crops come from the live frame, because reading
     // the card needs media-download mode, which stops the live view in flight (issue #19: video keeps priority).
     // shortcut: the frame is the preview's resolution (often below 1600 × 1200); read the card's photo after landing if more is needed.
     override fun capturePicture(onDone: (android.graphics.Bitmap?, String?) -> Unit) {
-        val frame = video?.takeIf { it.isAvailable }?.bitmap ?: return onDone(null, "No live video frame")
+        val frame = video?.get()?.takeIf { it.isAvailable }?.bitmap ?: return onDone(null, "No live video frame")
         val main = android.os.Handler(android.os.Looper.getMainLooper())
         if (Dji4Sdk.state().cameraMode != Dji4CameraMode.PHOTO) return onDone(frame, "Camera not in photo mode: no photo on the card")
         Dji4Sdk.perform(Dji4Action.PHOTO) { error -> main.post { onDone(frame, error?.let { "No photo on the card: $it" }) } }
@@ -89,8 +92,13 @@ object Dji4Source : AircraftSource {
         onResult,
     )
 
+    /** The state [cockpit] just showed, for the [fix] of the same tick; taken once, so never from an earlier one. */
+    private var tickState: Dji4State? = null
+
     override fun cockpit(seq: UInt): HudState {
+        tickState = null
         val d = Dji4Sdk.state()
+        tickState = d
         val connected = d.link == Dji4Link.CONNECTED
         val pose = d.pose
         return HudState(
@@ -196,25 +204,23 @@ object Dji4Source : AircraftSource {
         },
     )
 
-    /** The current DJI state as a publishable fix, or `null`: the rules are Rust's `dji_sample`.
+    /** The DJI state of this tick as a publishable fix, or `null`: the rules are Rust's `dji_sample`.
+     *  Main thread, right after [cockpit].
      *  None while DJI's simulator runs or may run: `dji_sample` can only mark a fix real. */
-    fun fix(): TelemetrySample? {
-        val d = Dji4Sdk.state()
+    fun fix(): Pair<TelemetrySample, () -> CameraPose?>? {
+        val d = tickState ?: Dji4Sdk.state()
+        tickState = null
         if (d.simulated != false) return null
         val pose = d.pose ?: return null
         val at = d.receivedAtMs ?: return null
-        return djiSample(
+        val fix = djiSample(
             pose,
             d.gpsLevel?.toUByte(),
             d.batteryPercent?.toDouble(),
             at.toULong(),
             System.currentTimeMillis().toULong(),
-        )
-    }
-
-    /** Where the camera aims for [fix], or `null` without heading or gimbal angles: the rules are Rust's `dji_camera_pose`. */
-    fun cameraPose(fix: TelemetrySample): CameraPose? {
-        val d = Dji4Sdk.state()
-        return djiCameraPose(fix, d.pose?.headingDeg, d.gimbalYawRelativeDeg, d.gimbalPitchDeg)
+        ) ?: return null
+        // Where the camera aimed at this fix, or `null` without heading or gimbal angles: the rules are Rust's `dji_camera_pose`.
+        return fix to { djiCameraPose(fix, pose.headingDeg, d.gimbalYawRelativeDeg, d.gimbalPitchDeg) }
     }
 }

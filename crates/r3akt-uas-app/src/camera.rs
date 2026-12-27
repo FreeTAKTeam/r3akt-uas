@@ -55,7 +55,7 @@ pub(crate) fn origin_position(sample: &TelemetrySample) -> OriginPosition {
         alt_m: datum.map(|_| sample.altitude_m),
         altitude_datum: datum.unwrap_or_default(),
         fix_at_ms: sample.fix_time_s.saturating_mul(1000),
-        speed_mps: Some(sample.ground_speed_mps),
+        speed_mps: Some(sample.ground_speed_mps).filter(|v| v.is_finite()),
         course_deg: sample.course_deg,
         accuracy_m: sample.horizontal_accuracy_m,
     }

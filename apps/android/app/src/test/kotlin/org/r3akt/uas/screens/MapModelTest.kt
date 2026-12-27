@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Locale
 
 class MapModelTest {
     @Test
@@ -63,5 +64,38 @@ class MapModelTest {
         assertEquals(200.0, scaleBarMetres(1.0, 250.0), 0.0)
         assertEquals(500.0, scaleBarMetres(2.0, 300.0), 0.0)
         assertEquals(1000.0, scaleBarMetres(10.0, 100.0), 0.0)
+    }
+
+    @Test
+    fun scaleBarWithoutRoomIsZero() {
+        assertEquals(0.0, scaleBarMetres(1.0, 0.0), 0.0)
+        assertEquals(0.0, scaleBarMetres(1.0, -5.0), 0.0)
+    }
+
+    /** The commands [traceTrack] gives for points at pixel offsets, null = gap; "M" move, "L" line. */
+    private fun trace(vararg px: Pair<Double, Double>?): List<String> {
+        val p = LocalProjection(LatLon(0.0, 0.0), 1.0)
+        return buildList {
+            traceTrack(px.map { q -> q?.let { p.at(it.first, it.second) } }, p, 100.0, 100.0,
+                move = { x, y -> add("M%.1f,%.1f".format(Locale.ROOT, x + 0.0, y + 0.0)) },
+                line = { x, y -> add("L%.1f,%.1f".format(Locale.ROOT, x + 0.0, y + 0.0)) })
+        }
+    }
+
+    @Test
+    fun closeVerticesAreSkippedButEndsAreKept() {
+        // Slow movement adds up: a vertex is measured from the last one kept, not from its neighbour.
+        assertEquals(listOf("M1.0,1.0", "L2.2,1.0", "L2.5,1.0"),
+            trace(1.0 to 1.0, 1.4 to 1.0, 1.8 to 1.0, 2.2 to 1.0, 2.5 to 1.0))
+        // Each side of a gap keeps its own ends and is never joined.
+        assertEquals(listOf("M1.0,1.0", "L1.3,1.0", "M9.0,1.0", "L9.4,1.0"),
+            trace(1.0 to 1.0, 1.3 to 1.0, null, 9.0 to 1.0, 9.4 to 1.0))
+        assertEquals(emptyList<String>(), trace())
+    }
+
+    @Test
+    fun onlySegmentsBeyondOneEdgeAreDropped() {
+        assertEquals(listOf("M-200.0,1.0", "L200.0,1.0", "M300.0,1.0", "L50.0,1.0"),
+            trace(-200.0 to 1.0, 200.0 to 1.0, 300.0 to 1.0, 50.0 to 1.0))
     }
 }

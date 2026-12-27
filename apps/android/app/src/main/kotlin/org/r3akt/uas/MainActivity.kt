@@ -35,6 +35,9 @@ class MainActivity : Activity() {
     private var lastRejection: String? = null
     /** The page open over the cockpit, if any; the cockpit keeps polling underneath. */
     private var page: ScreenPage? = null
+    private var report: AlertDialog? = null
+    /** The contacts of the last tick; null when reading them failed. */
+    private var contacts: List<Contact>? = null
 
     private val tick = object : Runnable {
         override fun run() {
@@ -42,10 +45,11 @@ class MainActivity : Activity() {
                 .getOrElse { HudState(status = "SOURCE ERROR", simulated = false) }
             // An unchanged state is not redrawn: the HUD shares the main thread with the video view.
             if (state != hud.state) hud.state = state
-            hud.contacts = runCatching { Variant.source.contacts() }.getOrDefault(emptyList())
+            contacts = runCatching { Variant.source.contacts() }.getOrNull()
+            hud.contacts = contacts.orEmpty()
             SessionLog.onState(state)
             sessionTrack.add(state.latitudeDeg, state.longitudeDeg)
-            page?.update(state)
+            page?.update(state, contacts)
             showVideo(state.video)
             handler.postDelayed(this, Variant.source.periodMs)
         }
@@ -114,6 +118,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         closePage()
+        report?.dismiss()
         SessionLog.end()
         super.onDestroy()
     }
@@ -122,7 +127,7 @@ class MainActivity : Activity() {
         closePage()
         page = openScreen(screen, this, ::closePage).also {
             root.addView(it.view, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-            it.update(hud.state)
+            it.update(hud.state, contacts)
         }
     }
 
@@ -157,7 +162,8 @@ class MainActivity : Activity() {
             setTextIsSelectable(true)
             this.text = "R3AKT UAS (${Variant.source.name})\n\n$report" + (lastRejection?.let { "\n\n$it" } ?: "")
         }
-        AlertDialog.Builder(this)
+        this.report?.dismiss()
+        this.report = AlertDialog.Builder(this)
             .setView(ScrollView(this).apply { addView(text) })
             .setPositiveButton(android.R.string.ok, null)
             .apply { Variant.source.logAction()?.let { (label, action) -> setNeutralButton(label) { _, _ -> action(this@MainActivity) } } }

@@ -151,7 +151,12 @@ struct Worker {
 /// Longest wait for the hub's path per send, bounding how long a stop can take.
 pub const SEND_PATH_TIMEOUT_MS: u64 = 5_000;
 
+/// Held by start and stop only, across the join: two workers never share the stores and status.
+static LIFECYCLE: Mutex<()> = Mutex::new(());
 static WORKER: Mutex<Option<Worker>> = Mutex::new(None);
+/// The hub's last refusal of a command: kept until the next marker change or session, because
+/// the 1 Hz fixes clear send errors.
+static REFUSAL: Mutex<Option<String>> = Mutex::new(None);
 /// The latest offered fix: the aircraft position a marker is placed at (D-10 (a)).
 static LAST_FIX: Mutex<Option<TelemetrySample>> = Mutex::new(None);
 static STORE_DIR: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
@@ -160,9 +165,7 @@ const MARKER_REPLY_TIMEOUT: Duration = Duration::from_secs(30);
 static STATUS: Mutex<PublishStatus> = Mutex::new(STATUS_STOPPED);
 
 fn update(f: impl FnOnce(&mut PublishStatus)) {
-    f(&mut STATUS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner));
+    f(&mut lock(&STATUS));
 }
 
 /// Starts publishing to the hub at `hub_address` (`host:port`, Reticulum TCP)
@@ -170,6 +173,7 @@ fn update(f: impl FnOnce(&mut PublishStatus)) {
 /// command live in `store_dir`. Nothing is sent before the first offered fix.
 /// With `team_uid` (an RCH canonical team UID) fixes go out as the shared object
 /// message that the hub relays to that team's REM members.
+/// Waits for a [`publish_stop`] in progress to finish: call it off the UI thread too.
 ///
 /// # Errors
 /// [`PublishError::AlreadyRunning`], or [`PublishError::Config`] for a
@@ -195,12 +199,14 @@ pub fn publish_start(
             }
         })
         .transpose()?;
-    let mut worker = WORKER
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if worker.as_ref().is_some_and(|w| !w.thread.is_finished()) {
+    let _lifecycle = lock(&LIFECYCLE);
+    if lock(&WORKER)
+        .as_ref()
+        .is_some_and(|w| !w.thread.is_finished())
+    {
         return Err(PublishError::AlreadyRunning);
     }
+    forget_session();
     update(|s| {
         *s = PublishStatus {
             state: PublishState::Connecting,
@@ -208,10 +214,7 @@ pub fn publish_start(
             ..STATUS_STOPPED
         };
     });
-    *STORE_DIR
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) =
-        Some(std::path::PathBuf::from(&store_dir));
+    *lock(&STORE_DIR) = Some(std::path::PathBuf::from(&store_dir));
     let (tx, rx) = std::sync::mpsc::channel();
     let thread = std::thread::spawn(move || {
         // A panic in shared code must not leave the status claiming "Sent".
@@ -236,8 +239,21 @@ pub fn publish_start(
             }
         });
     });
-    *worker = Some(Worker { tx, thread });
+    *lock(&WORKER) = Some(Worker { tx, thread });
     Ok(())
+}
+
+/// A new session never uses the previous one's fix, publication clock or hub refusal.
+fn forget_session() {
+    *lock(&LAST_OFFERED_S) = None;
+    *lock(&LAST_FIX) = None;
+    *lock(&REFUSAL) = None;
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 const STATUS_STOPPED: PublishStatus = PublishStatus {
@@ -276,7 +292,10 @@ fn due(last_offered_s: Option<u64>, sample: &TelemetrySample) -> bool {
     } else {
         5
     };
-    last_offered_s.is_none_or(|last| sample.fix_time_s >= last.saturating_add(interval_s))
+    // A fix time before the last one is a clock step, not a repeat.
+    last_offered_s.is_none_or(|last| {
+        sample.fix_time_s < last || sample.fix_time_s >= last.saturating_add(interval_s)
+    })
 }
 
 /// Offers the latest fix, however often the source polls. It always becomes the
@@ -284,12 +303,8 @@ fn due(last_offered_s: Option<u64>, sample: &TelemetrySample) -> bool {
 /// replacing any fix not yet sent. Nothing is queued.
 #[uniffi::export]
 pub fn publish_offer_fix(sample: TelemetrySample) {
-    *LAST_FIX
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(sample.clone());
-    let mut last = LAST_OFFERED_S
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *lock(&LAST_FIX) = Some(sample.clone());
+    let mut last = lock(&LAST_OFFERED_S);
     if due(*last, &sample) {
         *last = Some(sample.fix_time_s);
         send_cmd(Cmd::Fix(sample));
@@ -297,22 +312,16 @@ pub fn publish_offer_fix(sample: TelemetrySample) {
 }
 
 pub(crate) fn last_fix() -> Option<TelemetrySample> {
-    LAST_FIX
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()
+    lock(&LAST_FIX).clone()
 }
 
-/// Shows an error on the MESH status, for what the receiver learns from the hub.
-pub(crate) fn report_error(error: String) {
-    update(|s| s.last_error = Some(error));
+/// Shows a hub refusal in the status' `last_error`.
+pub(crate) fn report_refusal(refusal: String) {
+    *lock(&REFUSAL) = Some(refusal);
 }
 
 pub(crate) fn store_dir() -> Option<std::path::PathBuf> {
-    STORE_DIR
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()
+    lock(&STORE_DIR).clone()
 }
 
 /// The worker did not answer in time: it may still deposit the change.
@@ -348,17 +357,19 @@ fn submit(
     cmd: impl FnOnce(std::sync::mpsc::Sender<Result<(), String>>) -> Cmd,
 ) -> Result<(), String> {
     let (reply, result) = std::sync::mpsc::channel();
-    let sent = WORKER
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    let sent = lock(&WORKER)
         .as_ref()
         .is_some_and(|w| w.tx.send(cmd(reply)).is_ok());
     if !sent {
         return Err("start publishing first".to_owned());
     }
+    // The worker answers as soon as it has deposited, so a dropped reply means it took nothing.
     result
         .recv_timeout(MARKER_REPLY_TIMEOUT)
-        .map_err(|_| NO_ANSWER.to_owned())?
+        .map_err(|e| match e {
+            RecvTimeoutError::Timeout => NO_ANSWER.to_owned(),
+            RecvTimeoutError::Disconnected => "publisher stopped".to_owned(),
+        })?
 }
 
 /// Seconds between announces while connected (owner, 15 November 2026: default 1800).
@@ -397,32 +408,31 @@ pub fn publish_resend_last_fix() {
 #[uniffi::export]
 #[must_use]
 pub fn publish_status() -> PublishStatus {
-    STATUS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()
+    let mut status = lock(&STATUS).clone();
+    if let Some(refusal) = lock(&REFUSAL).clone() {
+        status.last_error = Some(match status.last_error {
+            Some(error) => format!("{refusal}; {error}"),
+            None => refusal,
+        });
+    }
+    status
 }
 
 /// Stops the publisher and waits for its thread to end. It can block for up to
 /// one send's path wait ([`SEND_PATH_TIMEOUT_MS`]); call it off the UI thread.
 #[uniffi::export]
 pub fn publish_stop() {
-    let worker = WORKER
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .take();
+    let _lifecycle = lock(&LIFECYCLE);
+    let worker = lock(&WORKER).take(); // released before the join: offers and markers never wait for it
     if let Some(worker) = worker {
         let _ = worker.tx.send(Cmd::Stop);
         let _ = worker.thread.join();
     }
+    forget_session();
 }
 
 fn send_cmd(cmd: Cmd) {
-    if let Some(worker) = WORKER
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .as_ref()
-    {
+    if let Some(worker) = lock(&WORKER).as_ref() {
         let _ = worker.tx.send(cmd);
     }
 }
@@ -541,8 +551,10 @@ fn run(
         s.destination_hash = Some(source_hex.clone());
         s.object_id = Some(identity.object_id().to_owned());
     });
+    // Not `current_thread`: `InProcessBackend::send` calls `Handle::block_on`, which neither runs
+    // inside a runtime nor drives one, so the transport's tasks need a thread of their own.
     let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
+        .worker_threads(1)
         .enable_all()
         .build()
         .map_err(|e| format!("tokio runtime: {e}"))?;
@@ -555,6 +567,7 @@ fn run(
         AddressHash::new_from_hex_string(hub).map_err(|_| "hub destination".to_owned())?;
     let send = |fields: &[u8]| send_fields(&backend, &source_hex, hub, fields);
     let mut hub_remembered = false;
+    let mut outbox_pending = true; // an earlier session may have left changes behind
 
     let mut slot: Option<TelemetrySample> = None;
     let mut resend = false;
@@ -577,8 +590,7 @@ fn run(
                 }) => {
                     let result =
                         deposit_marker(&runtime, &outbox, &source_hex, hub, team, change, &record);
-                    update_pending(&outbox);
-                    let _ = reply.send(result);
+                    outbox_pending = deposited(&outbox, result, &reply);
                 }
                 Ok(Cmd::Picture {
                     record,
@@ -594,8 +606,7 @@ fn run(
                         &record,
                         &capture,
                     );
-                    update_pending(&outbox);
-                    let _ = reply.send(result);
+                    outbox_pending = deposited(&outbox, result, &reply);
                 }
                 Ok(Cmd::Fields { fields, reply }) => {
                     let _ = reply.send(send(&fields));
@@ -649,7 +660,14 @@ fn run(
 
         // Marker changes: keep the hub's identity for offline deposits, then deliver the
         // oldest pending change only, so the hub sees create, moves and delete in order.
-        recover_oldest_marker(&runtime, &outbox, hub_hash, &mut hub_remembered);
+        if !hub_remembered {
+            hub_remembered = runtime
+                .block_on(outbox.remember_recipient(hub_hash, now_s()))
+                .is_ok();
+        }
+        if outbox_pending {
+            outbox_pending = recover_oldest_marker(&runtime, &outbox);
+        }
 
         if std::mem::take(&mut resend)
             && let Some(bytes) = &last_sent
@@ -678,6 +696,41 @@ fn now_s() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
+/// Answers a deposit and shows the new pending count; false when nothing is left to deliver.
+/// The answer goes first: `submit` reads a dropped reply as "nothing was deposited".
+fn deposited(
+    outbox: &LocalPropagation,
+    result: Result<(), String>,
+    reply: &std::sync::mpsc::Sender<Result<(), String>>,
+) -> bool {
+    if result.is_ok() {
+        *lock(&REFUSAL) = None;
+    }
+    let _ = reply.send(result);
+    any_pending(outbox)
+}
+
+/// Shows the pending count; true when changes are left to deliver (or the outbox cannot say).
+fn any_pending(outbox: &LocalPropagation) -> bool {
+    outbox
+        .status(now_s())
+        .map_or(true, |all| show_pending(&all) > 0)
+}
+
+/// When to admit the next message about one marker. The outbox delivers by (admission second,
+/// transient ID), so a follow-up is admitted after every message of its marker still pending,
+/// up to a few seconds ahead of the clock; that delays no delivery (`next_attempt_at` is 0).
+fn admission(outbox: &LocalPropagation, key: &str) -> Result<i64, String> {
+    let pending = outbox
+        .application_messages(key)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .filter(|s| !s.state.terminal())
+        .map(|s| s.admitted_at.saturating_add(1))
+        .max();
+    Ok(now_s().max(pending.unwrap_or(i64::MIN)))
+}
+
 /// Encodes one marker change with the shared encoder and deposits it in the custody outbox.
 /// A create is never superseded; moves and the delete of one marker share a replacement key.
 fn deposit_marker(
@@ -689,29 +742,33 @@ fn deposit_marker(
     change: Change,
     record: &MarkerRecord,
 ) -> Result<(), String> {
-    let fields = markers::message(change, record, source, team, now_s().saturating_mul(1000))?;
-    let prepared = prepare(runtime, outbox, source, hub, &fields)?;
+    let key = markers::replacement_key(record);
+    let fields = markers::message(change, record, source, team)?;
+    let prepared = prepare(runtime, outbox, source, hub, &key, &fields)?;
+    let admitted = admission(outbox, &key)?;
     let kind = match change {
         Change::Create => MessageKind::Application,
-        Change::Move | Change::Delete => MessageKind::Telemetry {
-            key: markers::replacement_key(record),
-        },
+        Change::Move | Change::Delete => MessageKind::Telemetry { key },
     };
     outbox
-        .deposit_own(prepared, kind, now_s(), None)
+        .deposit_own(prepared, kind, admitted, None)
         .map(|_| ())
         .map_err(|e| e.to_string())
 }
 
+/// `key` names the marker in the outbox's own records only; it is not sent.
 fn prepare(
     runtime: &tokio::runtime::Runtime,
     outbox: &LocalPropagation,
     source: &str,
     hub: &str,
+    key: &str,
     fields: &[u8],
 ) -> Result<lxmf_runtime::PreparedOutgoing, String> {
+    let mut request = fields_request(source, hub, fields);
+    request.correlation_id = Some(key.to_owned());
     runtime
-        .block_on(outbox.prepare(&fields_request(source, hub, fields)))
+        .block_on(outbox.prepare(&request))
         .map_err(|e| format!("{e} (the hub must have been reached once)"))
 }
 
@@ -734,10 +791,11 @@ fn deposit_picture(
 ) -> Result<(), String> {
     let now = now_s().saturating_mul(1000);
     let marker = markers::picture_message(record, &capture.thumbnail, source, team, now)?;
-    let marker = prepare(runtime, outbox, source, hub, &marker)?;
+    let key = markers::replacement_key(record);
+    let marker = prepare(runtime, outbox, source, hub, &key, &marker)?;
     let message_id = marker.message_id().map_err(|e| e.to_string())?;
     let upload = markers::upload_message(record, &message_id, capture, source, now)?;
-    let upload = prepare(runtime, outbox, source, hub, &upload)?;
+    let upload = prepare(runtime, outbox, source, hub, &key, &upload)?;
     let admitted = now_s();
     for (prepared, at) in [(upload, admitted.saturating_add(1)), (marker, admitted)] {
         outbox
@@ -748,24 +806,14 @@ fn deposit_picture(
 }
 
 /// Recovers the oldest undelivered change, as a Resource so its completion records delivery
-/// (recipient proofs are not read).
-fn recover_oldest_marker(
-    runtime: &tokio::runtime::Runtime,
-    outbox: &LocalPropagation,
-    hub: AddressHash,
-    hub_remembered: &mut bool,
-) {
-    // Keeping the hub's identity lets marker changes be deposited later while offline.
-    if !*hub_remembered {
-        *hub_remembered = runtime
-            .block_on(outbox.remember_recipient(hub, now_s()))
-            .is_ok();
-    }
+/// (recipient proofs are not read). False when nothing is left to deliver.
+fn recover_oldest_marker(runtime: &tokio::runtime::Runtime, outbox: &LocalPropagation) -> bool {
     let now = now_s();
-    let oldest = outbox
-        .status(now)
-        .ok()
-        .and_then(|all| all.into_iter().find(|s| !s.state.terminal()));
+    let Ok(all) = outbox.status(now) else {
+        return true;
+    };
+    let pending = show_pending(&all);
+    let oldest = all.into_iter().find(|s| !s.state.terminal());
     if let Some(status) = oldest.filter(|s| s.next_attempt_at <= now) {
         let limits = PropagationRouteLimits {
             max_packet_bytes: Some(0),
@@ -781,15 +829,16 @@ fn recover_oldest_marker(
         if let Err(error) = result {
             update(|s| s.last_error = Some(format!("marker not sent yet: {error}")));
         }
+        return any_pending(outbox);
     }
-    update_pending(outbox);
+    pending > 0
 }
 
-fn update_pending(outbox: &LocalPropagation) {
-    let pending = outbox.status(now_s()).map_or(0, |all| {
-        u32::try_from(all.iter().filter(|s| !s.state.terminal()).count()).unwrap_or(u32::MAX)
-    });
+fn show_pending(all: &[lxmf_propagation::Status]) -> u32 {
+    let pending =
+        u32::try_from(all.iter().filter(|s| !s.state.terminal()).count()).unwrap_or(u32::MAX);
     update(|s| s.markers_pending = pending);
+    pending
 }
 
 fn fields_request(source: &str, hub: &str, fields: &[u8]) -> SendRequest {
@@ -942,6 +991,276 @@ mod tests {
         };
         assert!(!due(Some(100), &at(&still, 104)));
         assert!(due(Some(100), &at(&still, 105)));
+        // The clock went back, or simulator time follows wall-clock time.
+        assert!(due(Some(100), &at(&still, 99)));
+    }
+
+    // Tests that start the process-wide publisher run one at a time.
+    static SERIAL: Mutex<()> = Mutex::new(());
+    /// Refuses connections: the worker runs, but never reaches a hub.
+    const NO_HUB: &str = "127.0.0.1:1";
+
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("r3akt-uas-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn start(dir: &Path, address: &str, hub: &str) -> Result<(), PublishError> {
+        publish_start(
+            dir.to_str().unwrap().to_owned(),
+            address.to_owned(),
+            hub,
+            None,
+        )
+    }
+
+    fn marker(name: &str) -> MarkerRecord {
+        let kind = markers::Affiliation::Hostile;
+        markers::new_record(name, kind, 45.0, 7.0, true, markers::now_ms()).unwrap()
+    }
+
+    #[test]
+    fn a_start_during_a_stop_waits_and_keeps_its_own_status() {
+        let _serial = lock(&SERIAL);
+        let dir = temp_dir("lifecycle");
+        start(&dir, NO_HUB, blue()).unwrap();
+        for _ in 0..10 {
+            assert_eq!(
+                start(&dir, NO_HUB, blue()),
+                Err(PublishError::AlreadyRunning)
+            );
+            let stop = std::thread::spawn(publish_stop);
+            while lock(&WORKER).is_some() {
+                std::thread::yield_now(); // the stop has taken the worker and now joins it
+            }
+            start(&dir, NO_HUB, blue()).unwrap();
+            stop.join().unwrap();
+            assert_ne!(publish_status().state, PublishState::Stopped);
+        }
+        publish_stop();
+        assert_eq!(publish_status().state, PublishState::Stopped);
+    }
+
+    #[test]
+    fn a_new_session_forgets_the_last_one() {
+        let _serial = lock(&SERIAL);
+        let dir = temp_dir("session");
+        publish_offer_fix(sample(AltitudeReference::Msl));
+        report_refusal("hub refused uas-1".to_owned());
+        start(&dir, NO_HUB, blue()).unwrap();
+        assert_eq!((last_fix(), *lock(&LAST_OFFERED_S)), (None, None));
+        assert_eq!(publish_status().last_error, None);
+        publish_offer_fix(sample(AltitudeReference::Msl));
+        assert!(last_fix().is_some());
+        publish_stop();
+        assert_eq!((last_fix(), *lock(&LAST_OFFERED_S)), (None, None));
+    }
+
+    #[test]
+    fn a_worker_that_stops_before_taking_a_marker_rolls_it_back() {
+        let _serial = lock(&SERIAL);
+        let dir = temp_dir("rollback");
+        let (tx, rx) = std::sync::mpsc::channel::<Cmd>();
+        let thread = std::thread::spawn(move || {
+            drop(rx.recv()); // the marker's command, never answered
+        });
+        *lock(&WORKER) = Some(Worker { tx, thread });
+        let rec = marker("Alpha-1");
+        let result = markers::save_then_share(&dir, &rec, None, || {
+            submit_marker(Change::Create, rec.clone())
+        });
+        publish_stop();
+        assert!(
+            matches!(result, Err(PublishError::Marker { reason }) if reason == "publisher stopped")
+        );
+        assert!(markers::list(&dir).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_hub_refusal_survives_the_next_fix() {
+        let _serial = lock(&SERIAL);
+        let fix = sample(AltitudeReference::Msl);
+        report_refusal("hub refused uas-1".to_owned());
+        record_send(Err("no path".to_owned()), &fix);
+        assert_eq!(
+            publish_status().last_error.as_deref(),
+            Some("hub refused uas-1; fix not sent: no path")
+        );
+        record_send(Ok(()), &fix);
+        assert_eq!(
+            publish_status().last_error.as_deref(),
+            Some("hub refused uas-1")
+        );
+        publish_stop();
+        assert_eq!(publish_status().last_error, None);
+    }
+
+    /// A hub on this host: announces itself and keeps the marker commands it receives, in order.
+    struct Hub {
+        runtime: tokio::runtime::Runtime,
+        transport: Arc<Transport>,
+        destination: Arc<tokio::sync::Mutex<SingleInputDestination>>,
+        address: String,
+        hash: String,
+        commands: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Hub {
+        fn new() -> Self {
+            use lxmf_core::inbound_decode::{InboundPayloadMode, decode_inbound_message};
+            use rns_transport::iface::tcp_server::TcpServer;
+            let port = std::net::TcpListener::bind("127.0.0.1:0")
+                .unwrap()
+                .local_addr()
+                .unwrap()
+                .port();
+            let address = format!("127.0.0.1:{port}");
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .enable_all()
+                .build()
+                .unwrap();
+            let commands = Arc::new(Mutex::new(Vec::new()));
+            let (seen, listen) = (commands.clone(), address.clone());
+            let (transport, destination, hash) = runtime.block_on(async move {
+                let private = PrivateIdentity::new_from_rand(rand_core::OsRng);
+                let transport =
+                    Arc::new(Transport::new(TransportConfig::new("hub", &private, true)));
+                let destination = transport
+                    .add_destination(private, DestinationName::new("lxmf", "delivery"))
+                    .await;
+                let hash = destination.lock().await.desc.address_hash;
+                let manager = transport.iface_manager();
+                let server = TcpServer::new(listen, manager.clone());
+                manager.lock().await.spawn(server, TcpServer::spawn);
+                // Marker changes always go out as Resources.
+                let mut resources = transport.resource_events();
+                tokio::spawn(async move {
+                    while let Ok(event) = resources.recv().await {
+                        let rns_transport::resource::ResourceEventKind::Complete(done) = event.kind
+                        else {
+                            continue;
+                        };
+                        let to: [u8; 16] = hash.as_slice().try_into().unwrap();
+                        let message =
+                            decode_inbound_message(to, &done.data, InboundPayloadMode::FullWire)
+                                .unwrap();
+                        let fields = serde_json::to_value(message.fields).unwrap();
+                        for command in fields["9"].as_array().unwrap() {
+                            let id = command["command_id"].as_str().unwrap();
+                            lock(&seen).push(id.to_owned());
+                        }
+                    }
+                });
+                (transport, destination, hash.to_hex_string())
+            });
+            Self {
+                runtime,
+                transport,
+                destination,
+                address,
+                hash,
+                commands,
+            }
+        }
+
+        /// Announces the hub every 200 ms until `done`, as an app that just connected needs.
+        fn until(&self, what: &str, mut done: impl FnMut() -> bool) {
+            for _ in 0..150 {
+                if done() {
+                    return;
+                }
+                self.runtime
+                    .block_on(self.transport.send_announce(&self.destination, None));
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            panic!("{what}: {:?}", publish_status());
+        }
+    }
+
+    #[test]
+    fn changes_to_one_marker_in_one_second_stay_in_order() {
+        let dir = temp_dir("order");
+        let hub = Hub::new();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let private = PrivateIdentity::new_from_rand(rand_core::OsRng);
+        let (transport, destination, _tcp) =
+            connect(&runtime, &private, &hub.address, None).unwrap();
+        let source = runtime.block_on(async { destination.lock().await.desc.address_hash });
+        let (_, outbox) = backend_and_outbox(&runtime, transport, private, source, &dir).unwrap();
+        let to = AddressHash::new_from_hex_string(&hub.hash).unwrap();
+        hub.until("hub identity", || {
+            runtime
+                .block_on(outbox.remember_recipient(to, now_s()))
+                .is_ok()
+        });
+        let source = source.to_hex_string();
+        let deposit = |change, rec: &MarkerRecord| {
+            deposit_marker(&runtime, &outbox, &source, &hub.hash, None, change, rec).unwrap();
+        };
+        // Transient IDs are random, so without distinct admission seconds half of these reorder.
+        for n in 0..10 {
+            let rec = marker(&format!("Alpha-{n}"));
+            let key = markers::replacement_key(&rec);
+            deposit(Change::Create, &rec);
+            deposit(Change::Move, &rec);
+            deposit(Change::Delete, &rec);
+            let pending: Vec<_> = outbox
+                .status(now_s())
+                .unwrap()
+                .into_iter()
+                .filter(|s| !s.state.terminal() && s.application_key.as_ref() == Some(&key))
+                .collect();
+            assert_eq!(pending.len(), 2, "the delete supersedes the move");
+            assert_eq!(pending[0].kind, MessageKind::Application);
+            assert!(pending[0].admitted_at < pending[1].admitted_at);
+            assert_eq!(pending[1].next_attempt_at, 0, "eligible at once");
+        }
+    }
+
+    #[test]
+    fn a_session_with_a_hub_on_this_host_publishes_and_delivers_markers_in_order() {
+        let _serial = lock(&SERIAL);
+        let dir = temp_dir("loopback");
+        let hub = Hub::new();
+        start(&dir, &hub.address, &hub.hash).unwrap();
+        let offer = || {
+            let now = u64::try_from(now_s()).unwrap();
+            publish_offer_fix(TelemetrySample {
+                sample_time_s: now,
+                fix_time_s: now,
+                ..sample(AltitudeReference::Msl)
+            });
+        };
+        hub.until("first fix", || {
+            offer();
+            publish_status().fixes_sent > 0
+        });
+        report_refusal("hub refused uas-1".to_owned());
+        offer();
+        let made = markers::marker_create("Alpha-1", markers::Affiliation::Hostile).unwrap();
+        assert_eq!(*lock(&REFUSAL), None, "a new change clears it");
+        let moved = markers::marker_move(&made.object_id).unwrap();
+        assert!(moved.updated_ms > made.updated_ms);
+        markers::marker_delete(&made.object_id).unwrap();
+        let delete = format!("uas-marker-delete-{}", made.object_id);
+        hub.until("delete delivered", || {
+            lock(&hub.commands).last() == Some(&delete)
+        });
+        hub.until("nothing pending", || publish_status().markers_pending == 0);
+        let mut seen = lock(&hub.commands).clone();
+        seen.retain(|id| id.starts_with("uas-marker-"));
+        assert_eq!(seen[0], format!("uas-marker-create-{}", made.object_id));
+        let stopping = Instant::now();
+        publish_stop();
+        assert!(stopping.elapsed() < Duration::from_secs(3));
+        assert_eq!(publish_status().state, PublishState::Stopped);
     }
 
     #[test]

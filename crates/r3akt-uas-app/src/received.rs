@@ -151,19 +151,19 @@ fn receive(destination: [u8; 16], payload: &[u8], mode: InboundPayloadMode, now:
     count(DECODED);
     let sender = hex(&message.source);
     // The decoded fields as JSON, as the shared `sensor_frame::decode_json` reads them.
-    let Some(fields) = message
+    let Some(serde_json::Value::Object(mut fields)) = message
         .fields
         .and_then(|fields| serde_json::to_value(fields).ok())
     else {
         return;
     };
-    if let Some(results) = fields.get(FIELD_RESULTS.to_string()) {
-        crate::video::on_results(results);
-        for refusal in refusals(results.clone()) {
-            crate::publish::report_error(refusal);
+    if let Some(results) = fields.remove(&FIELD_RESULTS.to_string()) {
+        crate::video::on_results(&results);
+        for refusal in refusals(results) {
+            crate::publish::report_refusal(refusal);
         }
     }
-    let Some(events) = fields.get(FIELD_EVENT.to_string()).cloned() else {
+    let Some(events) = fields.remove(&FIELD_EVENT.to_string()) else {
         return;
     };
     count(WITH_EVENTS);
@@ -171,7 +171,8 @@ fn receive(destination: [u8; 16], payload: &[u8], mode: InboundPayloadMode, now:
 }
 
 /// The hub's refusals of this app's commands (marker changes, picture uploads) in a
-/// `FIELD_RESULTS` value, so a refused change is reported instead of looking sent.
+/// `FIELD_RESULTS` value, so a refused change is reported instead of looking sent. A refused
+/// video request is left out: its caller gets the answer.
 fn refusals(results: serde_json::Value) -> Vec<String> {
     let results: Vec<CommandResultEnvelope> = match results {
         serde_json::Value::Array(items) => items
@@ -185,6 +186,7 @@ fn refusals(results: serde_json::Value) -> Vec<String> {
         .filter(|r| {
             r.status == CommandResultStatus::Rejected
                 && r.command_id.starts_with(crate::markers::COMMAND_ID_PREFIX)
+                && !r.command_id.starts_with(crate::video::COMMAND_ID_PREFIX)
         })
         .map(|r| {
             format!(
@@ -380,6 +382,7 @@ mod tests {
              "reason_code": "unknown_picture", "reason": "no picture marker with this message_id"},
             {"command_id": "uas-picture-upload-cd34", "status": "result", "result": {"status": "stored"}},
             {"command_id": "uas-marker-create-ef56", "status": "rejected", "reason_code": "unauthorized"},
+            {"command_id": "uas-video-publish-ab", "status": "rejected", "reason_code": "unauthorized"},
             {"command_id": "rem-marker-create-1", "status": "rejected", "reason_code": "unauthorized"},
         ]));
         assert_eq!(
