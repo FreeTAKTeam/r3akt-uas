@@ -12,7 +12,7 @@ You fly with the DJI remote controller. The app adds a cockpit on the phone, tak
   - `dji4Net` flies a real DJI aircraft and shares with a hub.
   - `simNet` flies a simulated aircraft and shares with a hub. Use it to learn the app. Everything it shows is marked SIMULATED.
 - **Phone:** Android 8 or later. `dji4Net` needs a 64-bit ARM phone.
-- **Aircraft:** one that DJI SDK 4 supports. Only the Mavic Air 2 with its standard remote controller has flown with this app.
+- **Aircraft:** one from the [supported aircraft](#supported-aircraft) list. Only the Mavic Air 2 with its standard remote controller has flown with this app.
 - **Hub:** a Reticulum Community Hub (RCH), for sharing positions, markers and video. You can fly without one.
 
 Both APKs use the same app name, so installing one replaces the other. Updating keeps your settings and the app's identity; uninstalling deletes them.
@@ -167,6 +167,28 @@ To use another server, enter its RTMP address in the same place. Leave it empty 
 | STREAM is refused | Read the message. `Hub:` means the hub refused; `DJI:` means the aircraft or the video server did |
 
 **MENU → MESH** has the full technical report. Its text can be copied, which helps when you report a problem. It contains your hub address and position, so remove those before you post it in public.
+
+## Supported aircraft
+
+The app uses DJI SDK 4.18, which recognises these aircraft:
+
+| Family | Models |
+|---|---|
+| Mavic | Mavic Pro, Mavic Air, **Mavic Air 2** (flown with this app), Mavic Mini, Mavic 2 Pro, Mavic 2 Zoom |
+| Mavic 2 Enterprise | Enterprise, Enterprise Dual, Enterprise Advanced |
+| Air, Mini, Spark | Air 2S, Mini 2, Mini SE, Spark |
+| Phantom 3 | Standard, 4K, SE, Advanced, Professional |
+| Phantom 4 | Phantom 4, Advanced, Pro, Pro V2, RTK, Multispectral |
+| Inspire | Inspire 1, Inspire 1 Pro, Inspire 1 RAW, Inspire 2 |
+| Matrice 100 and 600 | M100, M600, M600 Pro |
+| Matrice 200 series | M200, M210, M210 RTK, M200 V2, M210 V2, M210 RTK V2 |
+| Matrice 300 and 350 | M300 RTK, M350 RTK |
+
+It also recognises custom aircraft with a DJI A3 or N3 flight controller.
+
+The list is the SDK's own model table (`dji.common.product.Model`). It means the SDK knows the aircraft, not that this app has been tested with it. Camera, gimbal and video support can differ by model, firmware and remote controller, so try a new model on the ground first.
+
+Aircraft missing from the list are not expected to work. That includes the Mini 3, Mini 4 Pro, Mavic 3, Air 3, Matrice 30 and Matrice 4.
 
 ## What is not proven yet
 
