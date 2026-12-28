@@ -1,6 +1,6 @@
 # R3AKT UAS: user guide
 
-How to set up and use the app, for version 0.2.0 and later. It is an alpha: read [what is not proven yet](#what-is-not-proven-yet) before you fly.
+How to set up and use the app, for version 0.2.1. It is an alpha: read [what is not proven yet](#what-is-not-proven-yet) before you fly.
 
 You fly with the DJI remote controller. The app adds a cockpit on the phone, take-off, landing and return home from the screen, markers shared with your team, and live video to a server. Nothing received over the network can command the aircraft.
 
@@ -163,7 +163,7 @@ To use another server, enter its RTMP address in the same place. Leave it empty 
 | `NO MARKER · PUBLISHING OFF` | **MENU → MESH → START PUBLISH** |
 | `NOT PLACED: no camera point` | Point the camera further down, or go closer |
 | The aircraft is missing on the hub | It is sent only with a good GPS signal, and never while DJI's simulator runs |
-| Someone deleted the aircraft on the hub | After 0.2.0, it comes back when the app reconnects: leave the app and return to it |
+| Someone deleted the aircraft on the hub | It comes back when the app reconnects (from 0.2.1): leave the app and return to it |
 | STREAM is refused | Read the message. `Hub:` means the hub refused; `DJI:` means the aircraft or the video server did |
 
 **MENU → MESH** has the full technical report. Its text can be copied, which helps when you report a problem. It contains your hub address and position, so remove those before you post it in public.
