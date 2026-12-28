@@ -181,7 +181,8 @@ fn receive(destination: [u8; 16], payload: &[u8], mode: InboundPayloadMode, now:
 
 /// The hub's refusals of this app's commands (marker changes, picture uploads) in a
 /// `FIELD_RESULTS` value, so a refused change is reported instead of looking sent. A refused
-/// video request is left out: its caller gets the answer.
+/// video request is left out: its caller gets the answer. So is the answer to an aircraft
+/// create that only says the aircraft is already there.
 fn refusals(results: serde_json::Value) -> Vec<String> {
     let results: Vec<CommandResultEnvelope> = match results {
         serde_json::Value::Array(items) => items
@@ -196,6 +197,7 @@ fn refusals(results: serde_json::Value) -> Vec<String> {
             r.status == CommandResultStatus::Rejected
                 && r.command_id.starts_with(crate::markers::COMMAND_ID_PREFIX)
                 && !r.command_id.starts_with(crate::video::COMMAND_ID_PREFIX)
+                && !crate::aircraft::already_created(&r.command_id, r.reason.as_deref())
         })
         .map(|r| {
             format!(

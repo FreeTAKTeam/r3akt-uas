@@ -11,6 +11,10 @@ What is here:
 - `tools/uas-sim`: writes and checks the telemetry fixtures in `fixtures/telemetry/`.
 - Nothing connects to hardware or a network by default: only the `dji4` builds talk to an aircraft, and only the `Net` builds publish.
 
+## Use
+
+The [user guide](docs/user-guide.md) covers installing the app, connecting it to a hub, flying, markers and video.
+
 ## Build
 
 Requires Rust 1.89.0 (from `rust-toolchain.toml`), JDK 17+, Android SDK 35 and NDK 27.0.12077973 (`ANDROID_HOME` or `~/Android/Sdk`).
@@ -27,6 +31,7 @@ The `dji4` variant (`:app:assembleDji4Debug`) needs a `djiApiKey` Gradle propert
 
 ## Documents
 
+- Using the app: [user guide](docs/user-guide.md)
 - Plan and handoff: [PLAN.md](docs/goals/bootstrap/PLAN.md), [GOAL.md](docs/goals/bootstrap/GOAL.md)
 - Specification: [product](docs/specification/product.md), [architecture](docs/specification/architecture.md), [UAS profile v1](docs/specification/uas-profile-v1.md), [flight and radar](docs/specification/flight-and-radar.md), [video and offline](docs/specification/video-and-offline.md), [acceptance](docs/specification/acceptance.md)
 - Integration: [existing system and gaps](docs/integration/existing-system-and-gaps.md), [reuse matrix](docs/integration/reuse-matrix.md), [RCH/REM changes](docs/integration/rch-rem-changes.md), [compatibility matrix](docs/integration/compatibility-matrix.md), [PRE review](docs/integration/pre-review.md)
