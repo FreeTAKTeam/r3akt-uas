@@ -1,61 +1,46 @@
 //! The aircraft object's `mission.marker.create` command (UAS-PRF-003, D-3).
 //!
-//! The command is encoded once from the first position and its bytes are stored
-//! beside the identity. Every later start re-sends those exact bytes: the hub
-//! de-duplicates a byte-identical command by `command_id` and refuses the same
-//! id with different content, so the command is never re-encoded.
+//! The command is encoded anew for every hub connection, with a `command_id` of its own.
+//! The hub handles a `command_id` from one sender once and ignores every repeat, so one
+//! stored command could never bring back an aircraft marker removed on the hub, and the hub
+//! skips every fix of an aircraft without a marker.
 
-use std::path::Path;
-
-use r3akt_profile_rch::{MissionCommandEnvelope, RchSource, decode_commands, encode_commands};
-use rns_core::key_manager::{FileKeyManager, KeyManagerBackend, KeyPurpose, StoredKey};
+use r3akt_profile_rch::{MissionCommandEnvelope, RchSource, encode_commands};
 use serde_json::json;
 
-use crate::identity::{AppIdentity, StoreError};
+use crate::identity::AppIdentity;
 use crate::telemetry::TelemetrySample;
 
-const CREATE_KEY: &str = "aircraft-create";
 const CREATE_COMMAND: &str = "mission.marker.create";
+/// Starts every aircraft create's `command_id`.
+const CREATE_ID_PREFIX: &str = "uas-create-";
+/// The hub's reason when the aircraft marker is already there and has moved since its creation.
+const ALREADY_THERE: &str = "already identifies a different marker";
 
 #[derive(Debug, thiserror::Error)]
 pub enum CreateError {
-    #[error(transparent)]
-    Store(#[from] StoreError),
     #[error("shared command encoder failed: {0}")]
     Encode(String),
 }
 
-/// Returns the stored create bytes (LXMF fields map holding field 9), building
-/// and storing them from `first` when none exist yet.
+/// The create command (LXMF fields map holding field 9) for the aircraft at `first`.
+/// On the hub it creates the marker when there is none; when there is one it changes nothing.
 ///
 /// # Errors
-/// [`CreateError::Store`] when the store fails or holds a create for another
-/// identity or object, [`CreateError::Encode`] when the shared encoder fails.
+/// [`CreateError::Encode`] when the shared encoder fails.
 pub fn create_command(
-    dir: &Path,
     identity: &AppIdentity,
     first: &TelemetrySample,
 ) -> Result<Vec<u8>, CreateError> {
-    let store = FileKeyManager::new(dir).map_err(|_| StoreError::Io("open the directory"))?;
-    let stored = store
-        .get(CREATE_KEY)
-        .map_err(|_| StoreError::Io("read the create command"))?;
-    if let Some(key) = stored {
-        if !matches_identity(&key.material, identity) {
-            return Err(StoreError::Corrupt("create command belongs to another identity").into());
-        }
-        return Ok(key.material);
-    }
-    let bytes = encode_commands(&[envelope(identity, first)])
-        .map_err(|error| CreateError::Encode(error.to_string()))?;
-    store
-        .put(StoredKey {
-            key_id: CREATE_KEY.to_owned(),
-            purpose: KeyPurpose::Custom(CREATE_KEY.to_owned()),
-            material: bytes.clone(),
-        })
-        .map_err(|_| StoreError::Io("write the create command"))?;
-    Ok(bytes)
+    encode_commands(&[envelope(identity, first)])
+        .map_err(|error| CreateError::Encode(error.to_string()))
+}
+
+/// Whether a hub refusal only says the aircraft marker exists: the expected answer to every
+/// create after the first, and nothing to report.
+// shortcut: matches the hub's reason text, which has no code of its own; use the code when RCH adds one.
+pub(crate) fn already_created(command_id: &str, reason: Option<&str>) -> bool {
+    command_id.starts_with(CREATE_ID_PREFIX) && reason.is_some_and(|r| r.contains(ALREADY_THERE))
 }
 
 fn envelope(identity: &AppIdentity, first: &TelemetrySample) -> MissionCommandEnvelope {
@@ -76,7 +61,8 @@ fn envelope(identity: &AppIdentity, first: &TelemetrySample) -> MissionCommandEn
     });
     let fix_ms = i64::try_from(first.fix_time_s.saturating_mul(1000)).unwrap_or(i64::MAX);
     MissionCommandEnvelope {
-        command_id: format!("uas-create-{object_id}"),
+        // The fix time makes the id new for each connection.
+        command_id: format!("{CREATE_ID_PREFIX}{object_id}-{}", first.fix_time_s),
         // The hub compares this with the LXMF sender, the delivery destination.
         source: RchSource::new(identity.destination_hash()),
         timestamp: r3akt_map_core::time::iso8601_from_unix_ms(fix_ms),
@@ -85,18 +71,6 @@ fn envelope(identity: &AppIdentity, first: &TelemetrySample) -> MissionCommandEn
         correlation_id: None,
         topics: Vec::new(),
     }
-}
-
-fn matches_identity(bytes: &[u8], identity: &AppIdentity) -> bool {
-    let Ok(commands) = decode_commands(bytes) else {
-        return false;
-    };
-    let [command] = commands.as_slice() else {
-        return false;
-    };
-    command.command_type == CREATE_COMMAND
-        && command.source.rns_identity == identity.destination_hash()
-        && command.args["object_destination_hash"] == identity.object_id()
 }
 
 #[cfg(test)]
@@ -133,12 +107,11 @@ mod tests {
     }
 
     #[test]
-    fn stored_create_decodes_to_one_marker_create_for_the_object() {
-        let dir = temp_dir();
-        let id = AppIdentity::load_or_create(&dir).unwrap();
-        let bytes = create_command(&dir, &id, &sample(52.5, 1_800_000_000)).unwrap();
+    fn create_decodes_to_one_marker_create_for_the_object() {
+        let id = AppIdentity::load_or_create(&temp_dir()).unwrap();
+        let bytes = create_command(&id, &sample(52.5, 1_800_000_000)).unwrap();
 
-        let commands = decode_commands(&bytes).unwrap();
+        let commands = r3akt_profile_rch::decode_commands(&bytes).unwrap();
         assert_eq!(commands.len(), 1);
         let c = &commands[0];
         assert_eq!(c.command_type, "mission.marker.create");
@@ -149,23 +122,33 @@ mod tests {
         assert_eq!(c.timestamp, "2027-01-15T08:00:00Z");
     }
 
+    /// The hub ignores a repeated `command_id`, so a later connection needs a new one.
     #[test]
-    fn second_start_returns_the_same_bytes() {
-        let dir = temp_dir();
-        let id = AppIdentity::load_or_create(&dir).unwrap();
-        let first = create_command(&dir, &id, &sample(52.5, 1_800_000_000)).unwrap();
-        let reloaded = AppIdentity::load_or_create(&dir).unwrap();
-        let again = create_command(&dir, &reloaded, &sample(48.1, 1_900_000_000)).unwrap();
-        assert_eq!(first, again);
+    fn a_later_fix_gives_a_new_command_id_for_the_same_object() {
+        let id = AppIdentity::load_or_create(&temp_dir()).unwrap();
+        let command = |fix_time_s| {
+            let bytes = create_command(&id, &sample(52.5, fix_time_s)).unwrap();
+            r3akt_profile_rch::decode_commands(&bytes)
+                .unwrap()
+                .remove(0)
+        };
+        let (first, later) = (command(1_800_000_000), command(1_800_000_060));
+        assert_ne!(first.command_id, later.command_id);
+        assert_eq!(
+            first.args["object_destination_hash"],
+            later.args["object_destination_hash"]
+        );
     }
 
     #[test]
-    fn create_of_another_identity_is_refused() {
-        let dir = temp_dir();
-        let id = AppIdentity::load_or_create(&dir).unwrap();
-        create_command(&dir, &id, &sample(52.5, 1_800_000_000)).unwrap();
-        let other = AppIdentity::load_or_create(&temp_dir()).unwrap();
-        let err = create_command(&dir, &other, &sample(52.5, 1_800_000_000)).unwrap_err();
-        assert!(matches!(err, CreateError::Store(StoreError::Corrupt(_))));
+    fn only_the_marker_exists_answer_to_a_create_is_expected() {
+        let reason = Some("object_destination_hash already identifies a different marker");
+        assert!(already_created("uas-create-ab12-1800000000", reason));
+        assert!(!already_created("uas-marker-create-ab12", reason));
+        assert!(!already_created(
+            "uas-create-ab12-1800000000",
+            Some("Capability 'mission.content.write' is required")
+        ));
+        assert!(!already_created("uas-create-ab12-1800000000", None));
     }
 }

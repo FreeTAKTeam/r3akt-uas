@@ -624,10 +624,11 @@ fn run(
         let connected = tcp.to_json()["stream_state"].as_str() == Some("connected");
         update(|s| s.hub_connected = connected);
         if !connected {
-            // The create is fire-and-forget; re-send its stored bytes on the next
-            // connection (the hub de-duplicates them by command_id).
+            // The create is fire-and-forget, and the hub ignores a command id it has seen:
+            // the next connection sends a new create, which brings back a marker removed there.
             last_announce = None;
             created = false;
+            create = None;
             continue;
         }
         let every = Duration::from_secs(ANNOUNCE_INTERVAL_S.load(Ordering::Relaxed));
@@ -640,7 +641,7 @@ fn run(
         if !created {
             if create.is_none() {
                 let Some(first) = &slot else { continue };
-                create = Some(create_command(dir, &identity, first).map_err(|e| e.to_string())?);
+                create = Some(create_command(&identity, first).map_err(|e| e.to_string())?);
                 update(|s| s.state = PublishState::Creating);
             }
             match send(create.as_deref().unwrap_or_default()) {
