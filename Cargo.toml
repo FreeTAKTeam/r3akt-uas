@@ -10,21 +10,22 @@ repository = "https://github.com/FreeTAKTeam/r3akt-uas"
 publish = false
 
 # Shared R3AKT libraries, pinned to the inspected baselines in docs/goals/bootstrap/PLAN.md.
-# RCH 6f8cc4d5 is the merge of RCH #441; it has the picture markers of #343 and the marker lifetime (`stale_at_ms`).
+# RCH 9aad5aeb is the merge of RCH #449, the code of RCH v3.0.0-rc.6: the picture markers of #343
+# and the marker lifetime (`stale_at_ms`) are unchanged since 6f8cc4d5; MECP decoding now comes from R3AKT.
 # Do not replace these with local implementations (see AGENTS.md).
 [workspace.dependencies]
-r3akt-map-core = { git = "https://github.com/FreeTAKTeam/Reticulum-Community-Hub.git", rev = "6f8cc4d5d48ed1aed18095e7f244c1c253b07001" }
+r3akt-map-core = { git = "https://github.com/FreeTAKTeam/Reticulum-Community-Hub.git", rev = "9aad5aebe68a9472a397dcac6ffbb91312dae87d" }
 # Milestone 2a publication path, used only behind r3akt-uas-app's `publish` feature.
-# LXMF-rs: the revision RCH d7ad6e17 pinned (RCH pins a newer one; the shared crates above use no LXMF-rs, so this stays until aligned) (D-5; re-pinned for operator markers, D-13, and the camera ground point, RCH #313).
-r3akt-profile-rch = { git = "https://github.com/FreeTAKTeam/Reticulum-Community-Hub.git", rev = "6f8cc4d5d48ed1aed18095e7f244c1c253b07001" }
-lxmf-sdk = { git = "https://github.com/FreeTAKTeam/LXMF-rs.git", rev = "9b972f9a8d3a7949eae89bc78f7a9691f06f3ed1", default-features = false, features = ["std"] }
-lxmf-runtime = { git = "https://github.com/FreeTAKTeam/LXMF-rs.git", rev = "9b972f9a8d3a7949eae89bc78f7a9691f06f3ed1" }
-reticulum-rs-transport = { git = "https://github.com/FreeTAKTeam/LXMF-rs.git", rev = "9b972f9a8d3a7949eae89bc78f7a9691f06f3ed1" }
-reticulum-rs-core = { git = "https://github.com/FreeTAKTeam/LXMF-rs.git", rev = "9b972f9a8d3a7949eae89bc78f7a9691f06f3ed1" }
+# LXMF-rs (Fabric) v0.23.0, the release RCH v3.0.0-rc.6 pins (RCH #449). The shared crates above use no LXMF-rs.
+r3akt-profile-rch = { git = "https://github.com/FreeTAKTeam/Reticulum-Community-Hub.git", rev = "9aad5aebe68a9472a397dcac6ffbb91312dae87d" }
+lxmf-sdk = { git = "https://github.com/FreeTAKTeam/LXMF-rs.git", rev = "de0d7cf767086aa4515390f24f97613db112078d", default-features = false, features = ["std"] }
+lxmf-runtime = { git = "https://github.com/FreeTAKTeam/LXMF-rs.git", rev = "de0d7cf767086aa4515390f24f97613db112078d" }
+reticulum-rs-transport = { git = "https://github.com/FreeTAKTeam/LXMF-rs.git", rev = "de0d7cf767086aa4515390f24f97613db112078d" }
+reticulum-rs-core = { git = "https://github.com/FreeTAKTeam/LXMF-rs.git", rev = "de0d7cf767086aa4515390f24f97613db112078d" }
 # Operator markers (D-12): store types of the LXMF-rs custody outbox.
-lxmf-propagation = { git = "https://github.com/FreeTAKTeam/LXMF-rs.git", rev = "9b972f9a8d3a7949eae89bc78f7a9691f06f3ed1", features = ["embedded"] }
+lxmf-propagation = { git = "https://github.com/FreeTAKTeam/LXMF-rs.git", rev = "de0d7cf767086aa4515390f24f97613db112078d", features = ["embedded"] }
 # The LXMF delivery announce app data (display name, capabilities) RCH reads.
-lxmf-wire = { git = "https://github.com/FreeTAKTeam/LXMF-rs.git", rev = "9b972f9a8d3a7949eae89bc78f7a9691f06f3ed1" }
+lxmf-wire = { git = "https://github.com/FreeTAKTeam/LXMF-rs.git", rev = "de0d7cf767086aa4515390f24f97613db112078d" }
 # Local list of own markers in the shared map-core marker store (its Connection type).
 rusqlite = "0.41"
 tokio = { version = "1", features = ["rt-multi-thread"] }

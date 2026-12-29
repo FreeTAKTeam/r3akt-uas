@@ -21,7 +21,7 @@ use lxmf_runtime::{
 use lxmf_sdk::{SdkBackend, SendRequest};
 use r3akt_map_core::sensor_wire::{OriginFixEvent, SensorEvent, encode_object_fields};
 use r3akt_profile_rch::{EventEnvelope, RchSource, encode_events};
-use rns_transport::destination::{DestinationName, SingleInputDestination};
+use rns_transport::destination::{DestinationName, ProofStrategy, SingleInputDestination};
 use rns_transport::hash::AddressHash;
 use rns_transport::identity::PrivateIdentity;
 use rns_transport::iface::tcp_client::{TcpClient, TcpRuntimeStatusHandle};
@@ -482,6 +482,12 @@ fn connect(
         let destination = transport
             .add_destination(private.clone(), DestinationName::new("lxmf", "delivery"))
             .await;
+        // As LXMF and REM do: without a proof the hub never sees its message delivered and
+        // sends it again. Since Fabric v0.21.0 (LXMF-rs #860) data over a link needs this too.
+        destination
+            .lock()
+            .await
+            .set_proof_strategy(ProofStrategy::All);
         crate::received::spawn(&transport, destination.lock().await.desc.address_hash);
         transport
             .set_destination_announce_app_data(&destination, app_data)
@@ -916,6 +922,20 @@ mod tests {
     /// RCH's canonical BLUE team UID, from the shared profile.
     fn blue() -> &'static str {
         r3akt_profile_rch::teams::canonical_team_uid_for_color("BLUE").unwrap()
+    }
+
+    #[test]
+    fn the_delivery_destination_proves_what_it_receives() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let private = PrivateIdentity::new_from_name("uas-proofs");
+        let (_transport, destination, _tcp) =
+            connect(&runtime, &private, "127.0.0.1:1", None).unwrap();
+        let strategy = runtime.block_on(async { destination.lock().await.proof_strategy() });
+        assert_eq!(strategy, ProofStrategy::All);
     }
 
     fn decode_one(id: &AppIdentity, s: &TelemetrySample, team: Option<&str>) -> OriginPosition {
