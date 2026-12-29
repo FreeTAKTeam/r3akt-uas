@@ -1104,7 +1104,7 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 [[package]]
 name = "r3akt-map-core"
 version = "0.1.0"
-source = "git+https://github.com/FreeTAKTeam/Reticulum-Community-Hub.git?rev=aef7f1cf9b1fb508f32a6dea0f3c6543eb9ad3a7#aef7f1cf9b1fb508f32a6dea0f3c6543eb9ad3a7"
+source = "git+https://github.com/FreeTAKTeam/Reticulum-Community-Hub.git?rev=9aad5aebe68a9472a397dcac6ffbb91312dae87d#9aad5aebe68a9472a397dcac6ffbb91312dae87d"
 dependencies = [
  "base64",
  "chrono",
@@ -1121,7 +1121,7 @@ dependencies = [
 [[package]]
 name = "r3akt-profile-rch"
 version = "0.1.0"
-source = "git+https://github.com/FreeTAKTeam/Reticulum-Community-Hub.git?rev=aef7f1cf9b1fb508f32a6dea0f3c6543eb9ad3a7#aef7f1cf9b1fb508f32a6dea0f3c6543eb9ad3a7"
+source = "git+https://github.com/FreeTAKTeam/Reticulum-Community-Hub.git?rev=9aad5aebe68a9472a397dcac6ffbb91312dae87d#9aad5aebe68a9472a397dcac6ffbb91312dae87d"
 dependencies = [
  "mecp",
  "r3akt-protocol",
@@ -1136,7 +1136,7 @@ dependencies = [
 [[package]]
 name = "r3akt-protocol"
 version = "0.1.0"
-source = "git+https://github.com/FreeTAKTeam/Reticulum-Community-Hub.git?rev=aef7f1cf9b1fb508f32a6dea0f3c6543eb9ad3a7#aef7f1cf9b1fb508f32a6dea0f3c6543eb9ad3a7"
+source = "git+https://github.com/FreeTAKTeam/Reticulum-Community-Hub.git?rev=9aad5aebe68a9472a397dcac6ffbb91312dae87d#9aad5aebe68a9472a397dcac6ffbb91312dae87d"
 dependencies = [
  "chrono",
  "rmp-serde",
