@@ -1,6 +1,6 @@
 # R3AKT UAS: user guide
 
-How to set up and use the app, for version 0.2.1. It is an alpha: read [what is not proven yet](#what-is-not-proven-yet) before you fly.
+How to set up and use the app, for version 0.2.2. It is an alpha: read [what is not proven yet](#what-is-not-proven-yet) before you fly.
 
 You fly with the DJI remote controller. The app adds a cockpit on the phone, take-off, landing and return home from the screen, markers shared with your team, and live video to a server. Nothing received over the network can command the aircraft.
 
@@ -160,6 +160,7 @@ To use another server, enter its RTMP address in the same place. Leave it empty 
 | `NO AIRCRAFT` | Check the USB cable, the controller and the aircraft. Close DJI's own app, which may hold the connection |
 | `MESH DOWN` | Check the phone's network, and the hub address under **•••** |
 | MESH is `ON` but the team sees no markers | Ask the hub operator to check the right and the team membership of your app identity |
+| MESH is `ON` but the hub never sees the app | Connect the app to the hub directly. A stock Reticulum 1.6.2 relay between them drops the app's announces |
 | `NO MARKER · PUBLISHING OFF` | **MENU → MESH → START PUBLISH** |
 | `NOT PLACED: no camera point` | Point the camera further down, or go closer |
 | The aircraft is missing on the hub | It is sent only with a good GPS signal, and never while DJI's simulator runs |

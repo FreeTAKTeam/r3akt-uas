@@ -10,14 +10,14 @@ repository = "https://github.com/FreeTAKTeam/r3akt-uas"
 publish = false
 
 # Shared R3AKT libraries, pinned to the inspected baselines in docs/goals/bootstrap/PLAN.md.
-# RCH 9aad5aeb is the merge of RCH #449, the code of RCH v3.0.0-rc.6: the picture markers of #343
+# RCH 86120f46 is the v3.0.0 tag: the picture markers of #343
 # and the marker lifetime (`stale_at_ms`) are unchanged since 6f8cc4d5; MECP decoding now comes from R3AKT.
 # Do not replace these with local implementations (see AGENTS.md).
 [workspace.dependencies]
-r3akt-map-core = { git = "https://github.com/FreeTAKTeam/Reticulum-Community-Hub.git", rev = "9aad5aebe68a9472a397dcac6ffbb91312dae87d" }
+r3akt-map-core = { git = "https://github.com/FreeTAKTeam/Reticulum-Community-Hub.git", rev = "86120f46ace5aab15df9928c1e31f9ab77a45d9b" }
 # Milestone 2a publication path, used only behind r3akt-uas-app's `publish` feature.
-# LXMF-rs (Fabric) v0.23.0, the release RCH v3.0.0-rc.6 pins (RCH #449). The shared crates above use no LXMF-rs.
-r3akt-profile-rch = { git = "https://github.com/FreeTAKTeam/Reticulum-Community-Hub.git", rev = "9aad5aebe68a9472a397dcac6ffbb91312dae87d" }
+# LXMF-rs (Fabric) v0.23.0, the release RCH v3.0.0 pins. The shared crates above use no LXMF-rs.
+r3akt-profile-rch = { git = "https://github.com/FreeTAKTeam/Reticulum-Community-Hub.git", rev = "86120f46ace5aab15df9928c1e31f9ab77a45d9b" }
 lxmf-sdk = { git = "https://github.com/FreeTAKTeam/LXMF-rs.git", rev = "de0d7cf767086aa4515390f24f97613db112078d", default-features = false, features = ["std"] }
 lxmf-runtime = { git = "https://github.com/FreeTAKTeam/LXMF-rs.git", rev = "de0d7cf767086aa4515390f24f97613db112078d" }
 reticulum-rs-transport = { git = "https://github.com/FreeTAKTeam/LXMF-rs.git", rev = "de0d7cf767086aa4515390f24f97613db112078d" }
